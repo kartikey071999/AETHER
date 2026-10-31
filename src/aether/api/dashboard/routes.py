@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from aether.api.dashboard import assets, data, render
+from aether.api.dashboard import assets, chat_render, data, render
 from aether.api.services import ApiServices, Services
 from aether.storage.models import TaskStatus
 
@@ -47,6 +47,10 @@ def _page(
         else render.layout(title, active, content, auth_panel=auth_panel, source=source)
     )
     return HTMLResponse(html, headers=_HEADERS)
+
+
+def _html(content: str) -> HTMLResponse:
+    return HTMLResponse(content, headers=_HEADERS)
 
 
 def _json(api: ApiServices, view: str, payload: dict[str, Any]) -> JSONResponse:
@@ -90,6 +94,28 @@ async def asset(name: str, request: Request, v: str | None = None) -> Response:
     if request.headers.get("if-none-match") == item.etag:
         return Response(status_code=304, headers=headers)
     return Response(item.body, media_type=item.media_type, headers=headers)
+
+
+async def _thread(api: ApiServices, thread: UUID | None) -> dict[str, Any] | None:
+    if thread is None:
+        return None
+    try:
+        return api.sanitize(await api.chat.thread(thread))
+    except LookupError:
+        raise HTTPException(404, "Unknown conversation") from None
+
+
+@dashboard.get("/chat", response_class=HTMLResponse)
+async def chat(api: Services, thread: UUID | None = None) -> HTMLResponse:
+    threads = api.sanitize(await api.chat.threads())
+    content = chat_render.chat_page(threads, await _thread(api, thread), api.clock())
+    html = render.layout("Build", "chat", content, scripts=("chat.js",))
+    return _html(html)
+
+
+@dashboard.get("/chat/log", response_class=HTMLResponse)
+async def chat_log(api: Services, thread: UUID) -> HTMLResponse:
+    return _html(chat_render.chat_log(await _thread(api, thread), api.clock()))
 
 
 @dashboard.get("", response_class=HTMLResponse)

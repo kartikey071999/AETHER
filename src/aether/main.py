@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
 import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -19,7 +21,7 @@ from sqlalchemy.exc import ArgumentError
 from aether import __version__
 from aether.agents import AGENT_DEFINITIONS
 from aether.communication.messages import AgentId
-from aether.config import load_settings
+from aether.config import AetherSettings, load_settings
 from aether.storage import bootstrap
 from aether.storage.database import Database
 from aether.storage.models import EventRecord
@@ -132,6 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
     api = commands.add_parser("api", help="serve the local persistent-state HTTP API")
     api_commands = api.add_subparsers(dest="api_command", required=True)
     api_commands.add_parser("serve", help="serve the API using AETHER_API_HOST and AETHER_API_PORT")
+    commands.add_parser(
+        "serve",
+        help="run the agents and the dashboard together; open the printed link to build by chat",
+    )
     demo = commands.add_parser("demo", help="run a scripted end-to-end scenario")
     demo_commands = demo.add_subparsers(dest="demo_command", required=True)
     demo_capability = demo_commands.add_parser(
@@ -512,6 +518,73 @@ def _demo_command(live: bool, timeout: float) -> int:
         return 1
 
 
+def serve_settings(settings: AetherSettings) -> tuple[AetherSettings, bool]:
+    """Settings with an API token; a fresh one is generated when none is configured."""
+    token = settings.api_token
+    if token is not None and token.get_secret_value():
+        return settings, False
+    generated = SecretStr(secrets.token_urlsafe(24))
+    return settings.model_copy(update={"api_token": generated}), True
+
+
+async def _serve() -> None:
+    import contextlib
+
+    import uvicorn
+
+    from aether.api import create_app
+    from aether.runtime.bootstrap import build_runtime
+
+    class _Server(uvicorn.Server):
+        # The runtime owns Ctrl+C and stops the server after the agents have shut down.
+        @contextlib.contextmanager
+        def capture_signals(self):  # type: ignore[override]
+            yield
+
+    settings, generated = serve_settings(load_settings())
+    print(f"Database URL: {bootstrap.redact_url(settings.database_url_for_alembic)}")
+    runtime = build_runtime(settings)
+    server = _Server(
+        uvicorn.Config(
+            create_app(settings),
+            host=settings.api_host,
+            port=settings.api_port,
+            access_log=False,
+            log_level="warning",
+        )
+    )
+    web = asyncio.create_task(server.serve())
+    link = f"http://{settings.api_host}:{settings.api_port}/dashboard/chat"
+    if generated:
+        assert settings.api_token is not None
+        # The token sits in the URL fragment: the browser keeps it and never sends it in a request.
+        link += f"#token={settings.api_token.get_secret_value()}"
+        note = "a one-time API token for this session is in the link"
+    else:
+        note = "paste your AETHER_API_TOKEN into the page when asked"
+    print(f"AETHER is running. Open {link}", flush=True)
+    print(f"({note}; Ctrl+C stops everything)", flush=True)
+    try:
+        await runtime.run()
+    finally:
+        server.should_exit = True
+        try:
+            await web
+        finally:
+            await runtime.close()
+
+
+def _serve_command() -> int:
+    try:
+        asyncio.run(_serve())
+    except KeyboardInterrupt:
+        print("Interrupted; AETHER stopped.")
+    except Exception as error:  # noqa: BLE001 - report any failure without a traceback
+        print(f"AETHER failed: {type(error).__name__}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     arguments = parser.parse_args(argv)
@@ -528,6 +601,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             port=settings.api_port,
             access_log=False,
         )
+        return
+
+    if arguments.command == "serve":
+        status = _serve_command()
+        if status:
+            raise SystemExit(status)
         return
 
     if arguments.command == "agents" and arguments.agents_command == "queue":

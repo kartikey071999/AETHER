@@ -95,3 +95,58 @@ def test_unknown_thread_is_404_and_bad_input_is_not_echoed(client, admin_headers
     assert client.get("/chat/threads/00000000-0000-0000-0000-000000000000").status_code == 404
     response = client.post("/chat/messages", headers=admin_headers, json={"text": "   "})
     assert response.status_code == 422
+
+
+def test_build_page_renders_empty_state_composer_and_chat_script(client) -> None:
+    from aether.api.dashboard import assets
+
+    response = client.get("/dashboard/chat")
+    html = response.text
+    assert (
+        response.status_code == 200
+        and "script-src 'self'" in response.headers["content-security-policy"]
+    )
+    assert 'id="chat-form"' in html and "Tell AETHER what to build." in html
+    assert f"/dashboard/static/chat.js?v={assets.asset('chat.js').version}" in html
+    assert 'href="/dashboard/chat" aria-current=page' in html
+
+
+def test_build_page_shows_the_thread_escaped(client, admin_headers) -> None:
+    hostile = "<script>alert('x')</script> make a slugify helper\n- strips <b>tags</b>"
+    queued = client.post("/chat/messages", headers=admin_headers, json={"text": hostile}).json()
+    client.portal.call(develop, client, UUID(queued["correlation_id"]))
+    html = client.get("/dashboard/chat", params={"thread": queued["thread_id"]}).text
+    assert "<script>alert" not in html and "&lt;script&gt;alert" in html
+    assert "FORGE" in html and "Done: word_count is verified by LEDGER." in html
+    assert "docs.python.org" in html  # the reference page chip
+    fragment = client.get("/dashboard/chat/log", params={"thread": queued["thread_id"]})
+    assert fragment.text.startswith('<div id="chat-log"') and 'data-live="1"' in fragment.text
+    assert (
+        client.get(
+            "/dashboard/chat", params={"thread": "00000000-0000-0000-0000-000000000000"}
+        ).status_code
+        == 404
+    )
+
+
+def test_answer_code_blocks_render_as_escaped_code() -> None:
+    from aether.api.dashboard.chat_render import rich_text
+
+    html = rich_text("Here it is:\n\n```python\ndef f():\n    return '<x>'\n```\nDone.")
+    assert '<pre class="code"><code>def f():\n    return &#x27;&lt;x&gt;&#x27;</code></pre>' in html
+    assert html.startswith('<p class="prose">Here it is:</p>') and html.endswith("Done.</p>")
+
+
+def test_serve_generates_a_token_only_when_none_is_configured(tmp_path) -> None:
+    from pydantic import SecretStr
+
+    from aether.config import AetherSettings
+    from aether.main import build_parser, serve_settings
+
+    base = AetherSettings(_env_file=None, data_dir=tmp_path)
+    fresh, generated = serve_settings(base)
+    assert generated and len(fresh.api_token.get_secret_value()) >= 24
+    configured = base.model_copy(update={"api_token": SecretStr("kept-private-value")})
+    same, generated = serve_settings(configured)
+    assert not generated and same.api_token.get_secret_value() == "kept-private-value"
+    assert build_parser().parse_args(["serve"]).command == "serve"

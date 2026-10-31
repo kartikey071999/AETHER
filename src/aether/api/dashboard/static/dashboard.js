@@ -9,6 +9,7 @@
   const { h, s, text, DASH } = A;
   const TOKEN_KEY = "aether.apiToken";
   const GO = {
+    b: "/dashboard/chat",
     h: "/dashboard",
     o: "/dashboard/objectives",
     t: "/dashboard/tasks",
