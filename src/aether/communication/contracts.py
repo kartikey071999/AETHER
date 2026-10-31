@@ -91,6 +91,11 @@ UtcDatetime = Annotated[AwareDatetime, AfterValidator(_to_utc)]
 JsonDict = Annotated[dict[str, Any], AfterValidator(_plain_json)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+ReferenceUrl = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=2048, pattern=r"^https?://[^\s/?#]+"),
+]
+MAX_REFERENCE_URLS = 10
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Priority = Annotated[int, Field(ge=0, le=100)]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -322,6 +327,8 @@ class ObjectiveCreatePayload(Payload):
     review_at: UtcDatetime | None = None
     generated: bool = False
     parent_objective_id: UUID | None = None
+    # Pages the user wants researched; only the user's own objectives may carry them.
+    reference_urls: list[ReferenceUrl] = Field(default_factory=list, max_length=MAX_REFERENCE_URLS)
 
     @model_validator(mode="after")
     def _bound_generated_objectives(self) -> Self:
@@ -333,6 +340,8 @@ class ObjectiveCreatePayload(Payload):
                 raise ValueError("agent-generated objectives require stopping conditions")
             if not self.completion_criteria:
                 raise ValueError("agent-generated objectives require completion criteria")
+            if self.reference_urls:
+                raise ValueError("only the user may attach reference URLs")
         return self
 
 

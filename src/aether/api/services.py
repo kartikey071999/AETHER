@@ -15,6 +15,7 @@ from sqlalchemy.engine import make_url
 from aether.agents.base import AgentContext
 from aether.api.queries import ApiRepository
 from aether.api.schemas import DEFAULT_LIMIT, MAX_LIMIT
+from aether.chat.service import ChatService
 from aether.communication.bus import MessageBus
 from aether.config import AetherSettings
 from aether.models.settings import ProviderSettings
@@ -49,6 +50,7 @@ class ApiServices:
         self.repository = ApiRepository(database.sessions, clock=clock)
         self.bus = MessageBus(database.sessions, clock=clock)
         self.control = TaskControl(database.sessions, actor="API", clock=clock)
+        self.chat = ChatService(database.sessions, self.bus, clock=clock)
         self.clock = clock
         self._muse: AgentContext | None = None
         values = [settings.api_token, settings.database_url]

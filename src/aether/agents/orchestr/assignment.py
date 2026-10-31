@@ -1,5 +1,7 @@
 """Releasing tasks to the runtime and telling the assigned agent what to do."""
 
+import json
+
 from aether.agents.orchestr.env import Env, as_utc
 from aether.agents.orchestr.planner import StepKind, kind_of_idempotency_key
 from aether.agents.orchestr.planning import parse_acceptance
@@ -70,7 +72,7 @@ async def publish_assignment(env: Env, task: TaskRecord, objective: ObjectiveRec
         research = ResearchRequestPayload(
             objective_id=task.objective_id,
             question=task.title,
-            scope=objective.title,
+            scope=research_scope(objective),
             budget=_RESEARCH_BUDGET[agent],
             mode=ResearchMode.UNCONVENTIONAL
             if agent is AgentId.ROGUE
@@ -88,6 +90,18 @@ async def publish_assignment(env: Env, task: TaskRecord, objective: ObjectiveRec
                 priority=task.priority,
             )
         )
+
+
+def research_scope(objective: ObjectiveRecord) -> str:
+    """The pages the user pointed at (a JSON source list for SCOUT/ROGUE), else the title."""
+    urls = list(objective.reference_urls or [])
+    if not urls:
+        return objective.title
+    sources = [
+        {"kind": "web", "location": url, "purpose": "Reference page the user provided"}
+        for url in urls
+    ]
+    return json.dumps({"sources": sources})
 
 
 async def release_task(env: Env, task: TaskRecord, objective: ObjectiveRecord) -> bool:

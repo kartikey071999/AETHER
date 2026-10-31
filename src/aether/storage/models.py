@@ -193,6 +193,10 @@ class ObjectiveRecord(Base):
     stopping_conditions: Mapped[list[str]] = mapped_column(
         JSON_DOCUMENT, nullable=False, default=list, server_default=text("'[]'")
     )
+    # Pages the user pointed at (chat); their hosts are granted for read-only research.
+    reference_urls: Mapped[list[str]] = mapped_column(
+        JSON_DOCUMENT, nullable=False, default=list, server_default=text("'[]'")
+    )
     generated_by_agent: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
@@ -970,3 +974,19 @@ class UserWebGrantRecord(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ChatMessageRecord(Base):
+    """One turn of a chat thread; user turns link to the objective they submitted."""
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_thread_created", "thread_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    thread_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    role: Mapped[str] = mapped_column(String(12), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    correlation_id: Mapped[UUID | None] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )

@@ -9,7 +9,10 @@ from aether.agents.orchestr.planning import plan_objective
 from aether.agents.orchestr.store import ACTOR
 from aether.communication.contracts import ObjectiveCreatePayload
 from aether.communication.messages import AgentId, AgentMessage
+from aether.security.policy import url_host
+from aether.storage.repositories.user_grants import UserGrantRepository, grantable_host
 
+REFERENCE_GRANT_TTL = timedelta(hours=24)
 OPEN_STATUSES = ("active",)
 LIVE_STATUSES = ("active", "paused", "blocked", "deferred")
 LIMIT_DEFERRAL_REASON = "active objective limit reached"
@@ -37,6 +40,29 @@ async def _reject(env: Env, message: AgentMessage, reason: str) -> ObjectiveReje
         correlation_id=message.correlation_id,
     )
     return ObjectiveRejected(reason)
+
+
+async def grant_reference_hosts(env: Env, objective_id: UUID, urls: list[str]) -> list[str]:
+    """Grant read-only research of the hosts the user pointed at; skip ones that cannot be."""
+    hosts: list[str] = []
+    skipped: list[str] = []
+    for url in urls:
+        try:
+            hosts.append(grantable_host(url_host(url) or ""))
+        except ValueError:
+            skipped.append(url[:200])
+    granted = await UserGrantRepository(env.store.sessions, clock=env.now).grant_hosts(
+        objective_id, hosts, ttl=REFERENCE_GRANT_TTL
+    )
+    await env.store.record_decision(
+        "reference_hosts_granted",
+        f"read-only research granted for {', '.join(granted) or 'no hosts'}"
+        + (f"; skipped {len(skipped)} unusable URL(s)" if skipped else ""),
+        key=f"orchestr:grants:{objective_id}",
+        evidence=granted + skipped,
+        objective_id=objective_id,
+    )
+    return granted
 
 
 async def create_objective(
@@ -88,6 +114,10 @@ async def create_objective(
     if deferred and generated:
         raise await _reject(env, message, "active objective limit reached")
 
+    references = list(payload.reference_urls)
+    if references and (generated or source is not AgentId.MUSE):
+        raise await _reject(env, message, "only the user may attach reference URLs")
+
     kind = classify_objective(payload.title, payload.description)
     criteria = list(payload.completion_criteria) or list(DEFAULT_CRITERIA[kind])
     objective_id = await env.store.objectives.create(
@@ -107,7 +137,11 @@ async def create_objective(
         stopping_conditions=list(payload.stopping_conditions),
         generated_by_agent=generated,
         correlation_id=message.correlation_id,
+        reference_urls=references,
     )
+    if references:
+        # Granted before planning so the first research task can already read them.
+        await grant_reference_hosts(env, objective_id, references)
     if deferred:
         await env.store.objectives.set_status(
             objective_id,
