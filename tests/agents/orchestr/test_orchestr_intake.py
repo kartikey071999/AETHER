@@ -304,19 +304,20 @@ async def test_user_reference_urls_are_granted_before_research_and_scoped(
 
     from aether.storage.repositories.user_grants import UserGrantRepository
 
-    objective_id = await harness.objective(
-        reference_urls=["https://Docs.Example.dev/start", "http://127.0.0.1/admin"]
-    )
+    urls = ["https://Docs.Example.dev/start#install", "http://127.0.0.1/admin"]
+    objective_id = await harness.objective(reference_urls=urls)
     objective = await harness.get_objective(objective_id)
-    assert objective.reference_urls == ["https://Docs.Example.dev/start", "http://127.0.0.1/admin"]
+    assert objective.reference_urls == urls
     async with harness.store.sessions() as session:
         hosts = await UserGrantRepository.active_hosts(session, objective_id, harness.clock())
     assert hosts == {"docs.example.dev"}  # the IP address is never granted
     scopes = [
         json.loads(m.payload["scope"]) for m in harness.bus.of_type(MessageType.RESEARCH_REQUEST)
     ]
+    # Fragments are dropped: the web tools only fetch whole pages.
     assert scopes and all(
-        [source["location"] for source in scope["sources"]] == objective.reference_urls
+        [source["location"] for source in scope["sources"]]
+        == ["https://Docs.Example.dev/start", "http://127.0.0.1/admin"]
         for scope in scopes
     )
 

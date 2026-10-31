@@ -13,6 +13,7 @@ from aether.agents.base import (
     TaskResultStatus,
     UnsupportedMessageType,
 )
+from aether.agents.references import reference_scope
 from aether.agents.scout import prompts, workflow
 from aether.agents.scout.schemas import (
     WEB_SOURCE_KINDS,
@@ -253,10 +254,18 @@ class ScoutAgent(BaseAgent):
                         .order_by(MessageRecord.timestamp.desc())
                         .limit(1)
                     )
+                    planned_for = await session.get(ObjectiveRecord, task.objective_id)
+                # A planned research step reads the pages the user pointed at first.
+                scope = (
+                    reference_scope(planned_for.reference_urls or [])
+                    if planned_for is not None
+                    else None
+                )
                 work = ResearchWork(
                     request=ResearchRequestPayload(
                         objective_id=task.objective_id,
                         task_id=task.id,
+                        scope=scope or "",
                         question=task.description.strip() or task.title,
                         budget=self._budget(),
                         review_by=(workflow.as_utc(task.deadline) if task.deadline else None),
