@@ -20,13 +20,17 @@ from aether.agents.ledger.gating import verification_progress, waiting_verificat
 from aether.agents.ledger.queries import LedgerQueries
 from aether.agents.ledger.records import TestRunStore, existing_id
 from aether.agents.ledger.workflow import (
+    MAX_SOURCE_BYTES,
     CriterionResult,
     ParsedRun,
+    TestBody,
     UnsafeSuite,
     Verdict,
     VerificationSpec,
     decide_verdict,
     evaluate_criteria,
+    executed_test_bodies,
+    executed_test_files,
     explicit_criterion_tests,
     failing_tests,
     merged_counts,
@@ -89,6 +93,7 @@ from aether.storage.repositories import (
 # Deterministic ids for everything LEDGER publishes or creates, so redelivery is idempotent.
 LEDGER_NAMESPACE = UUID("2a8f6c1e-5b7d-4e0a-9c3f-71d2e8b4a610")
 RUN_PROCESS_TOOL = "run_process"
+READ_FILE_TOOL = "read_file"
 VERIFICATION_ERROR_TYPES = ("verification_failed", "verification_regression")
 OPEN_REQUIREMENT_STATES = (
     RequirementStatus.PROPOSED.value,
@@ -397,12 +402,33 @@ class LedgerAgent(BaseAgent):
             return await self._finish_inconclusive(spec, reason, ctx)
         return await self._evaluate_process(spec, invocation.value, ctx)
 
+    async def _test_bodies(
+        self, spec: VerificationSpec, cases: Sequence[Any], ctx: AgentContext
+    ) -> dict[str, TestBody]:
+        """Read the executed tests' own files so criteria can be matched to the test code."""
+        sources: dict[str, str] = {}
+        for name in executed_test_files(cases):
+            path = f"{spec.workspace}/{name}" if spec.workspace else name
+            invocation = await self.invoke_tool(
+                READ_FILE_TOOL,
+                {"path": path, "max_bytes": MAX_SOURCE_BYTES},
+                ctx,
+                correlation_id=spec.correlation_id,
+            )
+            content = getattr(getattr(invocation.value, "content", None), "content", None)
+            if invocation.result is None and isinstance(content, str):
+                sources[name] = content
+        return executed_test_bodies(sources, cases)
+
     async def _evaluate_process(
         self, spec: VerificationSpec, process: Any, ctx: AgentContext
     ) -> TestRunRecord:
         output = process.stdout.content
         parsed = parse_pytest_output(output)
-        criteria = evaluate_criteria(spec.acceptance_criteria, parsed.cases, spec.criterion_tests)
+        bodies = await self._test_bodies(spec, parsed.cases, ctx)
+        criteria = evaluate_criteria(
+            spec.acceptance_criteria, parsed.cases, spec.criterion_tests, bodies
+        )
         verdict = decide_verdict(
             parsed, criteria, exit_code=process.exit_code, timed_out=process.timed_out
         )

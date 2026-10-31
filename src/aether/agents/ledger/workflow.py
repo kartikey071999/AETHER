@@ -5,6 +5,7 @@ acceptance criterion maps to at least one executed test and every mapped test pa
 installation that "succeeded" proves nothing on its own.
 """
 
+import ast
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -298,6 +299,95 @@ def _matches_selector(test_name: str, selector: str) -> bool:
     return name.startswith(selector + "[") or name.endswith("/" + selector.split("[", 1)[0])
 
 
+_QUOTED = re.compile(r"'([^'\n]{1,200})'|\"([^\"\n]{1,200})\"|`([^`\n]{1,200})`")
+MAX_SOURCE_FILES = 8
+MAX_SOURCE_BYTES = 256 * 1024
+
+
+def criterion_literals(criterion: str) -> tuple[str, ...]:
+    """Quoted example values in a criterion: ``converts 'A b' to 'a_b'`` -> ('A b', 'a_b')."""
+    return tuple(
+        dict.fromkeys(
+            next(group for group in match.groups() if group is not None)
+            for match in _QUOTED.finditer(criterion)
+        )
+    )
+
+
+def executed_test_files(cases: Sequence[TestCaseResult]) -> list[str]:
+    """Relative ``.py`` files named by executed tests (bounded; never absolute or ``..``)."""
+    files: list[str] = []
+    for case in cases:
+        name = case.name.split("::", 1)[0].replace("\\", "/")
+        if (
+            name.endswith(".py")
+            and not name.startswith("/")
+            and ":" not in name
+            and ".." not in name.split("/")
+            and name not in files
+        ):
+            files.append(name)
+    return files[:MAX_SOURCE_FILES]
+
+
+@dataclass(frozen=True)
+class TestBody:
+    __test__ = False
+
+    source: str
+    docstring: str
+
+
+def executed_test_bodies(
+    sources: Mapping[str, str], cases: Sequence[TestCaseResult]
+) -> dict[str, TestBody]:
+    """The source and docstring of each executed test, found by parsing (never importing)."""
+    trees: dict[str, ast.Module | None] = {}
+    bodies: dict[str, TestBody] = {}
+    for case in cases:
+        file, *path = case.name.replace("\\", "/").split("::")
+        if not path or file not in sources:
+            continue
+        if file not in trees:
+            try:
+                trees[file] = ast.parse(sources[file])
+            except (SyntaxError, ValueError):
+                trees[file] = None
+        tree = trees[file]
+        if tree is None:
+            continue
+        node: ast.AST | None = tree
+        for part in [*path[:-1], path[-1].split("[", 1)[0]]:
+            children = getattr(node, "body", [])
+            node = next(
+                (
+                    child
+                    for child in children
+                    if isinstance(child, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+                    and child.name == part
+                ),
+                None,
+            )
+            if node is None:
+                break
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            segment = ast.get_source_segment(sources[file], node) or ""
+            bodies[case.name] = TestBody(segment, ast.get_docstring(node) or "")
+    return bodies
+
+
+def _body_proves(criterion: str, body: TestBody | None) -> bool:
+    """A test proves a criterion when its code uses every quoted example value of it, or its
+    docstring states the criterion."""
+    if body is None:
+        return False
+    literals = criterion_literals(criterion)
+    if literals and all(literal in body.source for literal in literals):
+        return True
+    stated = _normalise(criterion)
+    return bool(stated) and stated in _normalise(body.docstring)
+
+
 def explicit_criterion_tests(evidence: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, ...]]:
     """``{"criterion": ..., "tests": [...]}`` evidence items naming the tests for a criterion."""
     mapping: dict[str, tuple[str, ...]] = {}
@@ -316,6 +406,7 @@ def evaluate_criteria(
     criteria: Sequence[str],
     cases: Sequence[TestCaseResult],
     criterion_tests: Mapping[str, Sequence[str]] | None = None,
+    bodies: Mapping[str, TestBody] | None = None,
 ) -> list[CriterionResult]:
     """Map each criterion to executed tests; it passes only if all of them passed."""
     explicit = criterion_tests or {}
@@ -331,6 +422,9 @@ def evaluate_criteria(
             keys = criterion_keys(criterion)
             matched = [case for case in cases if any(_contains_key(case.name, k) for k in keys)]
             how = "test name match"
+            if not matched and bodies:
+                matched = [case for case in cases if _body_proves(criterion, bodies.get(case.name))]
+                how = "test code match"
         names = tuple(case.name for case in matched)
         if not matched:
             results.append(
