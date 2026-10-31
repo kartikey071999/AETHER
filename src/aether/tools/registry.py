@@ -94,6 +94,10 @@ class ToolRegistry:
             raise TypeError("tool input_model must be a Pydantic model")
         self._tools[tool.name] = tool
 
+    def permits(self, agent_id: AgentId, tool: Tool) -> bool:
+        """Whether the policy lets ``agent_id`` use ``tool`` at all (its operation kind)."""
+        return self._permissions.policy.permits(AgentId(agent_id), tool.kind)
+
     def get(self, name: str) -> Tool:
         try:
             return self._tools[name]

@@ -44,6 +44,8 @@ class AgentTools:
                     input_schema=tool.input_model.model_json_schema(),
                 )
                 for _, tool in sorted(registry.tools.items())
+                # Only tools the agent may use, so planners never offer it a blocked tool.
+                if registry.permits(agent, tool)
             )
 
         async def invoke(
