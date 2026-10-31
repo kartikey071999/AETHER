@@ -148,6 +148,9 @@ async def test_llm_draft_is_validated_persisted_and_executed(env: ForgeEnv) -> N
     prompt = "\n".join(message.content for message in request.messages)
     assert "untrusted" in prompt.lower()
     assert len(await env.messages(MessageType.IMPLEMENTATION_PLAN)) == 1
+    # The drafted plan works offline: network tools are never offered to the model.
+    assert "- write_file:" in prompt and "- http_request:" not in prompt
+    assert "never fetch URLs" in prompt
 
 
 @pytest.mark.parametrize(
