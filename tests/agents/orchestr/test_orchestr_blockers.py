@@ -333,3 +333,21 @@ async def test_always_failing_forge_is_bounded_and_escalated(harness: Harness) -
     assert not [item for item in tasks if item.title.count("blocker:") > 1]
     assert (await harness.get_objective(objective_id)).status == "blocked"
     assert harness.bus.of_type(MessageType.COMMUNICATION_REQUEST, target=AgentId.MUSE)
+
+
+async def test_forge_resolution_keeps_the_requirement_so_it_is_not_held_forever(
+    harness: Harness,
+) -> None:
+    from aether.agents.orchestr.env import TickState, build_env
+    from aether.agents.orchestr.linking import held_for_requirement
+    from aether.storage.models import TaskRecord
+
+    objective_id, task, _ = await _ready_task(harness)
+    requirement_id = await harness.approve_requirement(objective_id)
+    async with harness.store.sessions() as session, session.begin():
+        (await session.get(TaskRecord, task.id)).requirement_id = requirement_id
+    await harness.send(AgentId.FORGE, _forge_blocker(task), task_id=task.id)
+    [resolution] = await _resolutions(harness, objective_id)
+    assert resolution.requirement_id == requirement_id
+    env = build_env(harness.ctx, TickState())
+    assert await held_for_requirement(env, [resolution]) == set()

@@ -329,6 +329,9 @@ async def _create_resolution_task(
             estimated_disk_mb=10,
             max_attempts=env.limits.max_task_attempts,
             parent_task_id=task.id,
+            # The resolver works for the same approved requirement; without it a FORGE resolver
+            # would wait for a requirement link that never comes.
+            requirement_id=task.requirement_id,
             deadline=objective.deadline,
             estimated_cpu_percent=10.0,
             idempotency_key=key,
