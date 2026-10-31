@@ -88,9 +88,10 @@ class _WebInput(BaseModel):
 
 
 def _absolute_http_url(value: str) -> str:
+    # A fragment is never sent to the server, so it is dropped (agents often cite a section).
     url = normalize_url(value)
-    if url is None or url != value.strip():
-        raise ValueError("url must be an absolute http(s) URL without credentials or fragment")
+    if url is None:
+        raise ValueError("url must be an absolute http(s) URL without credentials")
     return url
 
 
