@@ -245,3 +245,21 @@ async def test_planned_research_step_reads_the_pages_the_user_pointed_at(
     assert result.status is TaskResultStatus.COMPLETED
     # The fragment is dropped: the page itself is fetched (after robots.txt).
     assert web_env.web.paths(DOCS_HOST) == ["/robots.txt", "/guide/article.html"]
+
+
+def test_a_recommendation_sentence_resolves_to_the_one_candidate_it_names() -> None:
+    from aether.agents.scout.schemas import FindingDraft
+
+    base = {
+        "summary": "s",
+        "candidates": [{"name": "Regex normalization"}, {"name": "Character parser"}],
+        "confidence": 0.7,
+    }
+    draft = FindingDraft.model_validate(
+        {**base, "recommendation": "Recommend Regex normalization for small inputs."}
+    )
+    assert draft.recommendation == "Regex normalization"
+    with pytest.raises(ValueError, match="recommendation must name a candidate"):
+        FindingDraft.model_validate(
+            {**base, "recommendation": "Regex normalization or a Character parser"}
+        )

@@ -5,6 +5,7 @@ reject schemas that Pydantic emits by default. Unsupported constraints are dropp
 caller still validates the model output against the original Pydantic model.
 """
 
+import json
 from copy import deepcopy
 from typing import Any, Literal
 
@@ -204,3 +205,52 @@ def _nullable(node: dict[str, Any]) -> bool:
     if None in node.get("enum", []):
         return True
     return any(_nullable(item) for item in node.get("anyOf", []) if isinstance(item, dict))
+
+
+def drop_optional_nulls(text: str, schema: dict[str, Any]) -> str:
+    """Undo the ``openai`` flavour's nullable optionals: drop ``null`` for non-required keys.
+
+    Strict mode makes every property required, so the model writes ``null`` where it has
+    nothing to say; the original model rejects ``null`` for optional fields that have a
+    non-null default. Keys the original schema requires are left untouched. Text that is not
+    a JSON object is returned unchanged for the caller's own validation to reject.
+    """
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(value, dict):
+        return text
+    defs = {**schema.get("definitions", {}), **schema.get("$defs", {})}
+    return json.dumps(_prune(value, schema, defs, 0), ensure_ascii=False)
+
+
+def _resolve(node: Any, defs: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(node, dict):
+        return {}
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.rsplit("/", 1)[-1] in defs:
+        return _resolve(defs[ref.rsplit("/", 1)[-1]], defs)
+    for key in ("anyOf", "oneOf", "allOf"):
+        for option in node.get(key, []):
+            resolved = _resolve(option, defs)
+            if resolved.get("type") != "null" and ("properties" in resolved or "items" in resolved):
+                return resolved
+    return node
+
+
+def _prune(value: Any, node: Any, defs: dict[str, Any], depth: int) -> Any:
+    if depth > 32:
+        return value
+    node = _resolve(node, defs)
+    if isinstance(value, dict) and "properties" in node:
+        required = set(node.get("required", []))
+        properties = node["properties"]
+        return {
+            key: _prune(item, properties.get(key, {}), defs, depth + 1)
+            for key, item in value.items()
+            if not (item is None and key not in required)
+        }
+    if isinstance(value, list) and "items" in node:
+        return [_prune(item, node["items"], defs, depth + 1) for item in value]
+    return value

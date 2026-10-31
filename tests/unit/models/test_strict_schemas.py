@@ -353,3 +353,44 @@ async def test_successful_calls_have_no_error_detail(permissions, usage, databas
         await provider.aclose()
     _, events = await records(database)
     assert events[0].payload["error_detail"] is None
+
+
+def test_nulls_for_optional_fields_are_dropped_so_the_original_model_validates() -> None:
+    import json
+
+    from aether.agents.scout.schemas import FindingDraft
+    from aether.models.schemas import drop_optional_nulls
+
+    reply = {
+        "summary": "Use a regex split",
+        "candidates": [
+            {
+                "name": "regex",
+                "description": "re.sub on case boundaries",
+                "pros": [],
+                "cons": [],
+                "dependencies": [],
+                "resource_needs": {
+                    "ram_mb": None,
+                    "disk_mb": None,
+                    "cpu_percent": None,
+                    "duration_s": None,
+                },
+                "risks": [],
+            }
+        ],
+        "recommendation": "regex",
+        "confidence": 0.7,
+        "classification": "hypothesis",
+        "evidence_indices": [0],
+        "security_considerations": [],
+        "next_steps": [],
+    }
+    schema = FindingDraft.model_json_schema()
+    fixed = FindingDraft.model_validate_json(drop_optional_nulls(json.dumps(reply), schema))
+    estimate = fixed.candidates[0].resource_needs
+    assert (estimate.ram_mb, estimate.cpu_percent, estimate.duration_s) == (0, 0.0, None)
+    # Required keys keep their null so validation still reports a missing value.
+    broken = {**reply, "summary": None}
+    assert json.loads(drop_optional_nulls(json.dumps(broken), schema))["summary"] is None
+    assert drop_optional_nulls("not json", schema) == "not json"

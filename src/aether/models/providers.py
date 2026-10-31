@@ -17,7 +17,7 @@ from aether.models.contracts import (
     ModelTier,
     ProviderHealth,
 )
-from aether.models.schemas import Flavour, strict_json_schema
+from aether.models.schemas import Flavour, drop_optional_nulls, strict_json_schema
 from aether.models.settings import ProviderSettings
 from aether.models.transport import (
     HttpResponse,
@@ -276,7 +276,12 @@ class AzureOpenAIProvider(RemoteProvider):
             if not response.text.strip():
                 return response
             return response.model_copy(update={"text": _json_text(self.name, response.text)})
-        return _chat_response(request, self.name, result.model_dump())
+        response = _chat_response(request, self.name, result.model_dump())
+        if request.json_schema is not None and response.text.strip():
+            # Strict mode made optional fields nullable; give the caller its own shape back.
+            text = drop_optional_nulls(response.text, request.json_schema)
+            response = response.model_copy(update={"text": text})
+        return response
 
     async def _probe(self) -> object:
         if self.client is None:
