@@ -754,6 +754,18 @@ class RuntimeSecurityInitializedPayload(EventPayload):
     allowlist_sizes: dict[str, int] = Field(default_factory=dict)
 
 
+class SecurityUserGrantRecordedPayload(EventPayload):
+    """The user granted read-only web research of one host for one objective."""
+
+    host: str = Field(min_length=1, max_length=253)
+    kind: Literal["web_fetch"]
+    expires_at: datetime
+    granted_by: str = Field(min_length=1, max_length=24)
+
+
+EVENT_TYPES["security.user_grant_recorded"] = SecurityUserGrantRecordedPayload
+EVENT_CATEGORIES["security.user_grant_recorded"] = EventCategory.SECURITY
+
 EVENT_TYPES["runtime.security_initialized"] = RuntimeSecurityInitializedPayload
 EVENT_CATEGORIES["runtime.security_initialized"] = EventCategory.RUNTIME
 

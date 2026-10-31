@@ -948,3 +948,25 @@ class WorkflowStepRunRecord(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserWebGrantRecord(Base):
+    """The user allowed read-only web research of one host for one objective (until expiry)."""
+
+    __tablename__ = "user_web_grants"
+    __table_args__ = (
+        UniqueConstraint("objective_id", "host", name="uq_user_web_grants_objective_host"),
+        Index("ix_user_web_grants_objective", "objective_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    objective_id: Mapped[UUID] = mapped_column(
+        ForeignKey("objectives.id", ondelete="CASCADE"), nullable=False
+    )
+    host: Mapped[str] = mapped_column(String(253), nullable=False)
+    granted_by: Mapped[str] = mapped_column(String(24), nullable=False, default="USER")
+    granted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

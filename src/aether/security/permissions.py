@@ -8,7 +8,7 @@ import logging
 import math
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -29,6 +29,7 @@ from aether.storage.repositories.security import (
     OperationAuthorizationRequests,
     SecurityDecisionRepository,
 )
+from aether.storage.repositories.user_grants import UserGrantRepository
 
 
 class ExecutionRestrictions(BaseModel):
@@ -96,6 +97,8 @@ class Authorization(BaseModel):
     decision_id: UUID | None = None
     user_request_id: UUID | None = None
     restrictions: tuple[str, ...] = ()
+    # Hosts the user granted for this objective's read-only web research (web_fetch only).
+    web_hosts: frozenset[str] = frozenset()
 
     @property
     def limits(self) -> ExecutionRestrictions:
@@ -116,6 +119,7 @@ class _Allow:
     user_request_id: UUID | None = None
     expires_at: datetime | None = None
     restrictions: tuple[str, ...] = ()
+    web_hosts: frozenset[str] = frozenset()
 
 
 class PermissionService:
@@ -166,6 +170,7 @@ class PermissionService:
                     decision_id=outcome.decision_id,
                     user_request_id=outcome.user_request_id,
                     restrictions=outcome.restrictions,
+                    web_hosts=outcome.web_hosts,
                 )
                 event = stage_event(
                     session,
@@ -258,6 +263,22 @@ class PermissionService:
         now: datetime,
         correlation_id: UUID | None,
     ) -> _Block | _Allow:
+        granted: frozenset[str] = frozenset()
+        if operation.kind is OperationKind.WEB_FETCH and operation.objective_id is not None:
+            granted = await UserGrantRepository.active_hosts(session, operation.objective_id, now)
+        outcome = await self._evaluate_with(session, operation, now, correlation_id, granted)
+        if isinstance(outcome, _Allow) and granted:
+            outcome = replace(outcome, web_hosts=granted)
+        return outcome
+
+    async def _evaluate_with(
+        self,
+        session: AsyncSession,
+        operation: Operation,
+        now: datetime,
+        correlation_id: UUID | None,
+        granted: frozenset[str],
+    ) -> _Block | _Allow:
         policy = self._policy
         if not policy.permits_operation(operation):
             return _Block(
@@ -265,7 +286,7 @@ class PermissionService:
                 f"{operation.requested_by.value} has no declared permission for "
                 f"{operation.kind.value}",
             )
-        violation = policy.static_violation(operation)
+        violation = policy.static_violation(operation, granted_web_hosts=granted)
         if violation is not None:
             return _Block(BlockReason.POLICY_VIOLATION, violation)
         decision = await SecurityDecisionRepository.latest_for_input_hash(
@@ -278,7 +299,8 @@ class PermissionService:
             return checked
         limits = parse_restrictions(checked.restrictions)
         if limits.allowed_hosts is not None and any(
-            not policy.host_allowed_for(operation.kind, host) for host in limits.allowed_hosts
+            host not in granted and not policy.host_allowed_for(operation.kind, host)
+            for host in limits.allowed_hosts
         ):
             return _Block(
                 BlockReason.POLICY_VIOLATION,

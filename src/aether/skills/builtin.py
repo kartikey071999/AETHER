@@ -11,6 +11,7 @@ from aether.models.contracts import CompletionRequest, ModelTier
 from aether.models.facade import ModelCallContext
 from aether.security.untrusted import UntrustedContent
 from aether.skills.base import Skill, SkillContext, SkillError
+from aether.tools.registry import ToolCallContext
 
 _RESEARCHERS = frozenset({AgentId.SCOUT, AgentId.ROGUE})
 
@@ -56,10 +57,14 @@ class WebGather(Skill):
             raise SkillError("web.gather: the agent has no tools")
         sources: list[Source] = []
         failed: list[str] = []
+        # The objective lets the policy honour hosts the user granted for this request.
+        call_ctx = ToolCallContext(
+            task_id=ctx.task_id, objective_id=ctx.objective_id, correlation_id=ctx.correlation_id
+        )
         for url in inputs.urls:
             try:
                 result = await tools.invoke(
-                    "web.extract", {"url": url, "max_chars": inputs.max_chars}
+                    "web.extract", {"url": url, "max_chars": inputs.max_chars}, call_ctx
                 )
             except Exception:  # noqa: BLE001 - blocked/failed fetches are reported, not raised
                 failed.append(url)
