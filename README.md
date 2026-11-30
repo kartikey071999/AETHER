@@ -331,7 +331,13 @@ when billable consumption is unknown. Security-blocked calls consume no tokens.
 Costs in the ledger round upward to its micro-dollar precision. Final usage,
 `provider.usage_recorded`, and `provider.request_completed` commit atomically.
 Database failures propagate instead of routing around failed accounting.
-Interrupted reservations remain fail-closed until explicit reconciliation:
+Interrupted reservations remain fail-closed until explicit reconciliation. The CLI
+`aether models reconcile-reservations [--older-than SECONDS] [--dry-run]` lists or releases
+them; it defaults to 3600 seconds, refuses bounds below 1200 seconds unless `--force` is given,
+and records one `provider.usage_recorded` event per released row. Set
+`AETHER_PROVIDER_RECONCILE_RESERVATIONS_ON_STARTUP=true` to run the same release at runtime
+startup, bounded to reservations older than 1200 seconds (twice the 600-second maximum call
+timeout), so live calls are never released. The equivalent Python call is
 `await reconcile_stale_reservations(database.sessions,
 older_than=timedelta(seconds=settings.timeout_seconds + 30), now=datetime.now(UTC))`.
 Choose a safety margin appropriate to the deployment (30 seconds in this example).

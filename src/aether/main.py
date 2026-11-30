@@ -50,16 +50,6 @@ def _positive_seconds(value: str) -> float:
     return seconds
 
 
-def _reservation_age(value: str) -> int:
-    try:
-        seconds = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("must be a whole number of seconds") from None
-    if seconds < 300:
-        raise argparse.ArgumentTypeError("must be at least 300")
-    return seconds
-
-
 def _agent_id(value: str) -> AgentId:
     try:
         return AgentId(value.upper())
@@ -137,16 +127,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconcile.add_argument(
         "--older-than",
-        type=_reservation_age,
+        type=_positive_int,
         default=3600,
         metavar="SECONDS",
         help="release only reservations started at least this many seconds ago "
-        "(default: 3600, minimum: 300)",
+        "(default: 3600; values below 1200 need --force)",
     )
     reconcile.add_argument(
         "--dry-run",
         action="store_true",
         help="list the stale reservations without releasing them",
+    )
+    reconcile.add_argument(
+        "--force",
+        action="store_true",
+        help="allow --older-than below 1200 seconds, which may release a live call's reservation",
     )
     web = commands.add_parser("web", help="inspect the web research tools")
     web_commands = web.add_subparsers(dest="web_command", required=True)
@@ -450,23 +445,30 @@ async def _models_test(tier: str, agent: str = "ORCHESTR") -> int:
     return 0
 
 
-async def _reconcile_reservations(older_than: int, dry_run: bool) -> int:
+async def _reconcile_reservations(older_than: int, dry_run: bool, force: bool) -> int:
     from datetime import UTC, datetime, timedelta
 
     from aether.models.budgets import (
-        MAX_CALL_TIMEOUT,
+        STARTUP_RECONCILE_AGE,
         list_stale_reservations,
         reconcile_stale_reservations,
     )
 
     age = timedelta(seconds=older_than)
+    if age < STARTUP_RECONCILE_AGE and not force:
+        print(
+            f"--older-than must be at least {int(STARTUP_RECONCILE_AGE.total_seconds())} seconds "
+            "(twice the maximum call timeout); pass --force to override",
+            file=sys.stderr,
+        )
+        return 2
     database = Database.from_settings(load_settings())
     try:
         now = datetime.now(UTC)
-        if age < 2 * MAX_CALL_TIMEOUT:
+        if age < STARTUP_RECONCILE_AGE:
             print(
-                f"Warning: --older-than {older_than} is under twice the maximum call timeout "
-                f"({int(2 * MAX_CALL_TIMEOUT.total_seconds())}s); a live call may be released.",
+                f"Warning: --older-than {older_than} is below the safe margin; "
+                "a live call's reservation may be released.",
                 file=sys.stderr,
             )
         if dry_run:
@@ -496,12 +498,13 @@ def _models_command(
     *,
     older_than: int = 3600,
     dry_run: bool = False,
+    force: bool = False,
 ) -> int:
     try:
         if command == "status":
             return asyncio.run(_models_status())
         if command == "reconcile-reservations":
-            return asyncio.run(_reconcile_reservations(older_than, dry_run))
+            return asyncio.run(_reconcile_reservations(older_than, dry_run, force))
         return asyncio.run(_models_test(tier, agent))
     except Exception as error:  # noqa: BLE001 - report any failure without a traceback
         print(f"Models {command} failed: {type(error).__name__}", file=sys.stderr)
@@ -783,6 +786,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             getattr(arguments, "agent", AgentId.ORCHESTR.value),
             older_than=getattr(arguments, "older_than", 3600),
             dry_run=getattr(arguments, "dry_run", False),
+            force=getattr(arguments, "force", False),
         )
         if status:
             raise SystemExit(status)

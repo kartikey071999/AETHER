@@ -14,6 +14,7 @@ from aether.agents.factory import build_agents, runtime_agent_options
 from aether.communication.messages import AgentId
 from aether.config import AetherSettings
 from aether.models import ModelProvider, ProviderSettings
+from aether.models.budgets import reconcile_on_startup
 from aether.observability.logging import configure_logging
 from aether.observability.recorder import EventRecorder
 from aether.observability.redaction import register_secrets
@@ -33,6 +34,7 @@ from aether.tools.web import WebSettings
 from aether.workflows.engine import WorkflowEngine
 
 _LOGGER = logging.getLogger("aether.error.runtime")
+_RESERVATION_LOGGER = logging.getLogger("aether.models")
 
 
 def spool_path(settings: AetherSettings) -> Path:
@@ -116,6 +118,19 @@ class Runtime:
                 "spool_replayed": self.spool_replay.replayed,
                 "spool_failed": self.spool_replay.failed,
             }
+        reconcile = (
+            self.provider_base is not None and self.provider_base.reconcile_reservations_on_startup
+        )
+        released = await reconcile_on_startup(self.database.sessions, enabled=reconcile)
+        if released is not None and released.abandoned:
+            _RESERVATION_LOGGER.warning(
+                "Released stale model budget reservations at startup",
+                extra={
+                    "abandoned": released.abandoned,
+                    "tokens": released.input_tokens + released.output_tokens,
+                    "cost_usd": str(released.cost_usd),
+                },
+            )
         await self.engine.start()
         self.started = True
 

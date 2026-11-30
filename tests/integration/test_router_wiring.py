@@ -678,16 +678,91 @@ def test_reconcile_reservations_dry_run_then_release(
     assert asyncio.run(statuses()) == ["abandoned"]
 
 
-def test_reconcile_reservations_rejects_bounds_below_minimum(
+def test_reconcile_reservations_enforces_the_safe_margin_unless_forced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from sqlite_schema import sqlite_url
+
+    from aether.storage.database import Database
+    from aether.storage.repositories.provider_usage import ProviderUsageRepository
+
     _cli_env(tmp_path, monkeypatch)
+    settings = ProviderSettings(_env_file=None, budgets={"groq": {"max_concurrent_requests": 10}})
+
+    async def seed() -> str:
+        database = Database(sqlite_url(tmp_path / "cli.db"))
+        try:
+            guard = BudgetGuard(
+                ProviderUsageRepository(database.sessions),
+                settings,
+                clock=lambda: datetime.now(UTC) - timedelta(minutes=30),
+            )
+            request = CompletionRequest(
+                messages=[{"role": "user", "content": "Hello"}],
+                max_tokens=5,
+                model="openai/gpt-oss-20b",
+            )
+            return str((await guard.reserve("groq", request)).id)
+        finally:
+            await database.close()
+
+    async def status() -> list[str]:
+        database = Database(sqlite_url(tmp_path / "cli.db"))
+        try:
+            async with database.sessions() as session:
+                return [row.status for row in await session.scalars(select(ProviderUsageRecord))]
+        finally:
+            await database.close()
+
+    asyncio.run(seed())
 
     with pytest.raises(SystemExit) as exited:
-        cli.main(["models", "reconcile-reservations", "--older-than", "299"])
-
+        cli.main(["models", "reconcile-reservations", "--older-than", "600"])
     assert exited.value.code == 2
-    assert "must be at least 300" in capsys.readouterr().err
+    assert "must be at least 1200 seconds" in capsys.readouterr().err
+    assert asyncio.run(status()) == ["reserved"]
+
+    cli.main(["models", "reconcile-reservations", "--older-than", "600", "--force"])
+    captured = capsys.readouterr()
+    assert "below the safe margin" in captured.err
+    assert "Released 1 stale reservation(s)" in captured.out
+    assert asyncio.run(status()) == ["abandoned"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_startup_releases_stale_reservations_only_when_enabled(
+    settings, enabled, isolated_logging: None
+):
+    from aether.storage.repositories.provider_usage import ProviderUsageRepository
+
+    runtime = build_runtime(
+        settings,
+        [],
+        provider_settings=provider_settings(mock=True, reconcile_reservations_on_startup=enabled),
+        model_providers=[ClosableMock()],
+    )
+    copy_schema_to(settings.database_url.get_secret_value())
+    try:
+        guard = BudgetGuard(
+            ProviderUsageRepository(runtime.database.sessions),
+            ProviderSettings(_env_file=None, budgets={"groq": {"max_concurrent_requests": 10}}),
+            clock=lambda: datetime.now(UTC) - timedelta(hours=1),
+        )
+        reservation = await guard.reserve(
+            "groq",
+            CompletionRequest(
+                messages=[{"role": "user", "content": "hello"}],
+                max_tokens=8,
+                model="openai/gpt-oss-20b",
+            ),
+        )
+        await runtime.start()
+        await runtime.engine.stop()
+        async with runtime.database.sessions() as session:
+            row = await session.get(ProviderUsageRecord, reservation.id)
+        assert row.status == ("abandoned" if enabled else "reserved")
+    finally:
+        await runtime.close()
 
 
 async def test_unused_provider_model_listing_is_static(settings: AetherSettings) -> None:
