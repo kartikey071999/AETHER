@@ -856,3 +856,9 @@ html.js .composer.js-only { display: flex !important; }
   .shell { display: block; }
   .table-wrap { max-height: none; overflow: visible; }
 }
+
+/* ---------- build (chat): resume / cancel a stopped request ---------- */
+
+html.js .obj-controls.js-only { display: flex !important; }
+.obj-controls { flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.obj-controls p { flex-basis: 100%; margin: 0; }
