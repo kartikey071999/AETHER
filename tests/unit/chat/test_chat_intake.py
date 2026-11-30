@@ -6,6 +6,11 @@ from aether.agents.orchestr.planner import ObjectiveKind, classify_objective
 from aether.chat.intake import MAX_MESSAGE_CHARS, extract_urls, parse_message
 
 
+def test_has_user_criteria_reflects_bullet_lines() -> None:
+    assert not parse_message("Add a slugify helper").has_user_criteria
+    assert parse_message("Add a slugify helper\n- lowercases input").has_user_criteria
+
+
 def test_short_request_becomes_a_capability_objective() -> None:
     request = parse_message("Add a slugify helper that turns titles into URL slugs.")
     assert request.title == "Add a slugify helper that turns titles into URL slugs."

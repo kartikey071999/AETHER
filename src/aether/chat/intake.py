@@ -26,6 +26,10 @@ class ChatRequest:
     criteria: list[str] = field(default_factory=list)
     reference_urls: list[str] = field(default_factory=list)
 
+    @property
+    def has_user_criteria(self) -> bool:
+        return bool(self.criteria)
+
 
 def extract_urls(text: str) -> list[str]:
     urls: list[str] = []

@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from aether.api.dashboard.render import badge, css_token, empty, esc, human_bytes, when
+from aether.chat.intake import parse_message
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
 AGENT_ORDER = ("ORCHESTR", "SCOUT", "ROGUE", "WARDEN", "FORGE", "LEDGER", "MUSE")
@@ -173,6 +174,18 @@ def _code(turn: dict[str, Any]) -> str:
     )
 
 
+CRITERIA_HINT = (
+    "Tip: add a few '- ' lines saying what it must do; they become the acceptance checks."
+)
+
+
+def _lacks_criteria(text: Any) -> bool:
+    try:
+        return not parse_message(str(text or "")).has_user_criteria
+    except ValueError:
+        return False
+
+
 def _request(turn: dict[str, Any], now: datetime) -> str:
     objective = turn.get("objective") or {}
     references = objective.get("reference_urls") or []
@@ -188,10 +201,15 @@ def _request(turn: dict[str, Any], now: datetime) -> str:
         if criteria
         else ""
     )
+    hint = (
+        f'<p class="muted small criteria-hint">{esc(CRITERIA_HINT)}</p>'
+        if not criteria and turn.get("status") != "answered" and _lacks_criteria(turn.get("text"))
+        else ""
+    )
     return (
         f'<article class="turn turn-user"><div class="bubble">{esc(turn.get("text"))}</div>'
         f'<div class="turn-meta">You &middot; {when(turn.get("created_at"), now)}</div>'
-        f"{refs}{crit}</article>"
+        f"{refs}{crit}{hint}</article>"
     )
 
 
