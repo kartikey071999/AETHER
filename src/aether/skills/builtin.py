@@ -1,5 +1,6 @@
 """First built-in skills: gather web sources, screen untrusted text, summarise with a fallback."""
 
+import asyncio
 import json
 import re
 from typing import Any, ClassVar
@@ -207,6 +208,9 @@ class Summarise(Skill):
         )
 
 
+STRUCTURED_MAX_TIMEOUT_SECONDS = 600.0
+
+
 class StructuredInput(_Model):
     instructions: str = Field(min_length=1, max_length=20_000)
     data: str = Field(max_length=200_000)
@@ -214,6 +218,9 @@ class StructuredInput(_Model):
     tier: ModelTier = ModelTier.LIGHT
     max_tokens: int = Field(default=2048, ge=1, le=32_768)
     max_tokens_cap: int = Field(default=8192, ge=1, le=32_768)
+    # Per-call limit; callers whose provider chain may retry/fall back can allow up to the
+    # provider ceiling (ProviderSettings.timeout_seconds <= 600).
+    timeout_seconds: float = Field(default=120.0, gt=0, le=STRUCTURED_MAX_TIMEOUT_SECONDS)
 
 
 class StructuredOutput(_Model):
@@ -233,6 +240,8 @@ class Structured(Skill):
     output_model: ClassVar[type[BaseModel]] = StructuredOutput
     owners: ClassVar[frozenset[AgentId]] = frozenset(AgentId)
     side_effects: ClassVar[bool] = True  # spends model budget
+    # The per-call ``timeout_seconds`` input applies first; this is only the outer backstop.
+    timeout_seconds: ClassVar[float] = STRUCTURED_MAX_TIMEOUT_SECONDS + 5
 
     async def run(self, inputs: BaseModel, ctx: SkillContext) -> BaseModel:
         assert isinstance(inputs, StructuredInput)
@@ -240,20 +249,21 @@ class Structured(Skill):
         if models is None:
             return StructuredOutput(value=None, reason="not_configured")
         try:
-            response = await models.complete(
-                CompletionRequest(
-                    tier=inputs.tier,
-                    response_format="json_schema",
-                    json_schema=inputs.json_schema,
-                    max_tokens=inputs.max_tokens,
-                    max_tokens_cap=inputs.max_tokens_cap,
-                    messages=[
-                        {"role": "system", "content": inputs.instructions},
-                        {"role": "user", "content": inputs.data},
-                    ],
-                ),
-                ModelCallContext(task_id=ctx.task_id, objective_id=ctx.objective_id),
-            )
+            async with asyncio.timeout(inputs.timeout_seconds):
+                response = await models.complete(
+                    CompletionRequest(
+                        tier=inputs.tier,
+                        response_format="json_schema",
+                        json_schema=inputs.json_schema,
+                        max_tokens=inputs.max_tokens,
+                        max_tokens_cap=inputs.max_tokens_cap,
+                        messages=[
+                            {"role": "system", "content": inputs.instructions},
+                            {"role": "user", "content": inputs.data},
+                        ],
+                    ),
+                    ModelCallContext(task_id=ctx.task_id, objective_id=ctx.objective_id),
+                )
             value = json.loads(response.text)
         except Exception as error:  # noqa: BLE001 - any model problem means "fall back"
             return StructuredOutput(value=None, reason=type(error).__name__)
