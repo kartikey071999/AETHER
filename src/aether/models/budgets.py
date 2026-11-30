@@ -361,20 +361,89 @@ class ReconciliationSummary:
     cost_usd: Decimal = Decimal(0)
 
 
+@dataclass(frozen=True)
+class StaleReservation:
+    id: UUID
+    provider: str
+    model: str
+    agent: str | None
+    started_at: datetime
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+
+
+# The longest per-call timeout settings allow (ProviderSettings.timeout_seconds is capped at 600).
+MAX_CALL_TIMEOUT = timedelta(seconds=600)
+# A live reservation is at most one call timeout old; double that so live calls are never released.
+STARTUP_RECONCILE_AGE = 2 * MAX_CALL_TIMEOUT
+
+
+def _checked_now(now: datetime) -> datetime:
+    if now.utcoffset() is None:
+        raise ValueError("reconciliation time must include a timezone")
+    return now.astimezone(UTC)
+
+
+def _stale_filters(cutoff: datetime) -> tuple:
+    return (
+        ProviderUsageRecord.status == "reserved",
+        ProviderUsageRecord.occurred_at < cutoff,
+    )
+
+
+async def list_stale_reservations(
+    sessions: async_sessionmaker[AsyncSession], *, older_than: timedelta, now: datetime
+) -> list[StaleReservation]:
+    """Unsettled reservations started before ``now - older_than``; read-only."""
+    if older_than <= timedelta(0):
+        raise ValueError("reservation age must be positive and include a timeout safety margin")
+    cutoff = _checked_now(now) - older_than
+    async with sessions() as session:
+        rows = await session.scalars(
+            select(ProviderUsageRecord)
+            .where(*_stale_filters(cutoff))
+            .order_by(ProviderUsageRecord.occurred_at, ProviderUsageRecord.id)
+        )
+        return [
+            StaleReservation(
+                row.id,
+                row.provider,
+                row.model,
+                row.agent,
+                row.occurred_at,
+                row.input_tokens,
+                row.output_tokens,
+                row.cost_usd,
+            )
+            for row in rows
+        ]
+
+
+async def reconcile_on_startup(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    enabled: bool,
+    now: datetime | None = None,
+) -> ReconciliationSummary | None:
+    """Release stale reservations at startup when enabled; a no-op (None) otherwise."""
+    if not enabled:
+        return None
+    return await reconcile_stale_reservations(
+        sessions,
+        older_than=STARTUP_RECONCILE_AGE,
+        now=datetime.now(UTC) if now is None else now,
+    )
+
+
 async def reconcile_stale_reservations(
     sessions: async_sessionmaker[AsyncSession], *, older_than: timedelta, now: datetime
 ) -> ReconciliationSummary:
     """Release expired slots; older_than must include the call timeout and safety margin."""
     if older_than <= timedelta(0):
         raise ValueError("reservation age must be positive and include a timeout safety margin")
-    if now.utcoffset() is None:
-        raise ValueError("reconciliation time must include a timezone")
-    now = now.astimezone(UTC)
-    cutoff = now - older_than
-    filters = (
-        ProviderUsageRecord.status == "reserved",
-        ProviderUsageRecord.occurred_at < cutoff,
-    )
+    now = _checked_now(now)
+    filters = _stale_filters(now - older_than)
     async with sessions() as session:
         providers = list(
             await session.scalars(select(ProviderUsageRecord.provider).where(*filters).distinct())
