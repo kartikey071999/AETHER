@@ -203,7 +203,8 @@ class SecurityPolicy:
     """Read-only policy. There is deliberately no API to change it after construction.
 
     Every attribute assignment or deletion raises ``PolicyMutationError``; containers are
-    frozensets, tuples, or ``MappingProxyType`` views. A new policy requires a restart.
+    frozensets, tuples, or ``MappingProxyType`` views. Only the trusted runtime can publish
+    a replacement snapshot when the operator changes provider credentials.
     """
 
     __slots__ = (
@@ -410,6 +411,11 @@ class SecurityPolicy:
             candidate = self.workspace_dir / candidate
         resolved = _resolve_path(candidate)
         if resolved is None:
+            return None
+        if resolved.parent == self.data_dir and (
+            resolved.name.casefold() == "credentials.json"
+            or resolved.name.casefold().startswith(".credentials-")
+        ):
             return None
         for root in self.filesystem_roots:
             if resolved == root or resolved.is_relative_to(root):

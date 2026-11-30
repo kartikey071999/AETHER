@@ -37,7 +37,7 @@ def default_extra_executables() -> tuple[str, ...]:
     return (sys.executable,) if sys.executable else ()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class SecurityServices:
     """One policy, one permission service, one approval service and one tool registry."""
 
@@ -45,6 +45,12 @@ class SecurityServices:
     permissions: PermissionService
     approvals: ApprovalService
     tools: ToolRegistry
+
+    def replace_policy(self, policy: SecurityPolicy) -> None:
+        """Runtime-only publication; agents still receive immutable policy snapshots."""
+        self.policy = policy
+        self.permissions._policy = policy
+        self.approvals._policy = policy
 
     @property
     def fingerprint(self) -> str:

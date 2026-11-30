@@ -1,9 +1,40 @@
 """Pure secret redaction for durable records, spool entries, and log output."""
 
+import logging
 import re
+from collections.abc import Iterable
 from typing import Any
 
+from pydantic import SecretStr
+
 REDACTED = "***"
+_VALUES: tuple[SecretStr, ...] = ()
+
+
+def register_secrets(values: Iterable[SecretStr | None]) -> None:
+    """Retain rotated values too: draining calls may still report the previous credential."""
+    global _VALUES
+    _VALUES = tuple(
+        sorted(
+            set(_VALUES) | {v for v in values if v and v.get_secret_value()},
+            key=lambda v: len(v.get_secret_value()),
+            reverse=True,
+        )
+    )
+    # SDK/HTTP loggers do not propagate through AETHER's filtered handlers.
+    from aether.observability.logging import RedactionFilter
+
+    for name in (
+        "httpx",
+        "httpx2",
+        "openai._base_client",
+        "anthropic._base_client",
+        "groq._base_client",
+    ):
+        logger = logging.getLogger(name)
+        if not any(isinstance(item, RedactionFilter) for item in logger.filters):
+            logger.addFilter(RedactionFilter())
+
 
 _SECRET_KEY = re.compile(
     r"(?:^|[_\-.])"
@@ -35,6 +66,9 @@ def is_secret_key(key: str) -> bool:
 
 
 def redact_string(value: str) -> str:
+    for secret in _VALUES:
+        value = value.replace(secret.get_secret_value(), REDACTED)
+
     def redact_credentials(match: re.Match[str]) -> str:
         credentials = match["credentials"]
         username = credentials.partition(":")[0] if ":" in credentials else REDACTED

@@ -1,5 +1,6 @@
 """Model router wiring: one router/guard per process and a bound completion facade per agent."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -244,6 +245,129 @@ async def test_router_and_guard_are_shared_by_all_agents(runtime: Runtime) -> No
     assert runtime.models is not None
     assert runtime.models.router.budgets is runtime.models.budgets
     assert runtime.engine.models is runtime.models
+
+
+async def test_reload_preserves_inflight_calls_and_shared_budgets(settings, monkeypatch):
+    import aether.runtime.models as module
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class SlowProvider(ClosableMock):
+        async def complete(self, request):
+            entered.set()
+            await release.wait()
+            return await super().complete(request)
+
+    old = SlowProvider(responses=["old client"])
+    new = ClosableMock(responses=["new client"])
+    runtime = await _open(settings, [old])
+    models = runtime.models
+    facade = _models(runtime, AgentId.SCOUT)
+    router, budget, governor = models.router, models.budgets, models.governor
+    monkeypatch.setattr(module, "build_providers", lambda *_: [new])
+    pending = asyncio.create_task(facade.complete(_request()))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        await models.reload(provider_settings(mock=True))
+        assert models.router is not router
+        assert models.router.semaphore is router.semaphore
+        assert models.budgets is budget and models.governor is governor
+        assert old.closed == 0
+        assert (await facade.complete(_request())).text == "new client"
+        release.set()
+        assert (await pending).text == "old client"
+        await asyncio.gather(*models._closing)
+        assert old.closed == 1 and new.closed == 0
+    finally:
+        release.set()
+        await pending
+        await runtime.close()
+    assert new.closed == 1 and old.closed == 1
+
+
+async def test_reload_changes_hosts_and_warden_snapshot_after_old_calls_drain(
+    settings, monkeypatch
+):
+    import aether.runtime.models as module
+    from aether.agents.warden.agent import WardenAgent
+
+    base = provider_settings(
+        AZURE_OPENAI_ENDPOINT="https://old-provider.example.test",
+        AZURE_OPEN_AI_KEY="obviously-fake-old-key",
+        OPENAI_API_VERSION="2026-01-01",
+    )
+    runtime = build_runtime(settings, provider_settings=base, model_providers=[ClosableMock()])
+    try:
+        monkeypatch.setattr(module, "build_providers", lambda *_: [ClosableMock()])
+        updated = base.model_copy(
+            update={
+                "azure_openai_endpoint": module.SecretStr("https://new-provider.example.test"),
+            }
+        )
+        old_policy = runtime.security.policy
+        await runtime.models.reload(updated)
+        assert runtime.security.permissions.policy.is_host_allowed("new-provider.example.test")
+        assert runtime.security.permissions.policy.is_host_allowed("old-provider.example.test")
+        _, policy = WardenAgent._security(runtime.engine.context_for(AgentId.WARDEN))
+        assert policy is runtime.security.policy and policy is not old_policy
+        assert not old_policy.is_host_allowed("new-provider.example.test")
+        await asyncio.gather(*runtime.models._closing)
+        assert not runtime.security.policy.is_host_allowed("old-provider.example.test")
+        assert runtime.security.policy.is_host_allowed("new-provider.example.test")
+    finally:
+        await runtime.close()
+
+
+async def test_failed_save_closes_prepared_clients_without_swapping(runtime, monkeypatch):
+    import aether.runtime.models as module
+
+    prepared = ClosableMock()
+    old = runtime.models.router
+    monkeypatch.setattr(module, "build_providers", lambda *_: [prepared])
+
+    def fail():
+        raise OSError("fake disk failure")
+
+    with pytest.raises(OSError):
+        await runtime.models.reload(provider_settings(mock=True), before_swap=fail)
+    assert runtime.models.router is old and prepared.closed == 1
+
+
+async def test_setup_api_reloads_running_facades_and_web_token(runtime, monkeypatch):
+    import httpx
+    from pydantic import SecretStr
+
+    import aether.runtime.models as module
+    from aether.api import create_app
+    from aether.tools.web.adapter import SafeWeb
+
+    token = "obviously-fake-local-admin"
+    credential = "obviously-fake-saved-credential"
+    runtime.settings.api_token = SecretStr(token)
+    new = ClosableMock(responses=["from reloaded client"])
+    monkeypatch.setattr(module, "build_providers", lambda *_: [new])
+    app = create_app(runtime.settings, database=runtime.database, runtime=runtime)
+    facade = _models(runtime, AgentId.SCOUT)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        saved = await client.put("/setup/providers/groq", json={"groq_api_key": credential})
+        assert saved.status_code == 200
+        assert (await facade.complete(_request())).text == "from reloaded client"
+        assert runtime.models.settings.groq_api_key == SecretStr(credential)
+        github = await client.put(
+            "/setup/providers/github", json={"AETHER_WEB_GITHUB_TOKEN": credential}
+        )
+        assert github.status_code == 200
+        adapter = runtime.security.tools.get("github.repo").adapter
+        assert isinstance(adapter, SafeWeb)
+        assert adapter.settings.github_token == SecretStr(credential)
+    async with runtime.database.sessions() as session:
+        types = list(await session.scalars(select(EventRecord.event_type)))
+        assert types.count("settings.credentials_changed") == 2
+        assert types.count("runtime.models_reloaded") == 1
 
 
 async def test_router_closes_at_shutdown(settings: AetherSettings, isolated_logging: None) -> None:

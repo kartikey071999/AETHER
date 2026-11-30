@@ -786,6 +786,18 @@ EVENT_TYPES["runtime.models_initialized"] = RuntimeModelsInitializedPayload
 EVENT_CATEGORIES["runtime.models_initialized"] = EventCategory.RUNTIME
 
 
+class CredentialsChangedPayload(EventPayload):
+    provider: Literal["azure_openai", "azure_anthropic", "groq", "github"]
+    fields_set: list[str]
+    action: Literal["updated"]
+
+
+EVENT_TYPES["settings.credentials_changed"] = CredentialsChangedPayload
+EVENT_CATEGORIES["settings.credentials_changed"] = EventCategory.SECURITY
+EVENT_TYPES["runtime.models_reloaded"] = RuntimeModelsInitializedPayload
+EVENT_CATEGORIES["runtime.models_reloaded"] = EventCategory.RUNTIME
+
+
 # --- per-objective LLM governance (T-045) ---
 
 

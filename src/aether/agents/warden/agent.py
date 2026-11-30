@@ -519,7 +519,9 @@ class WardenAgent(BaseAgent):
         approvals = ctx.services.get("approvals")
         if not isinstance(approvals, DecisionRecorder):
             raise TypeError("WARDEN requires the approvals service to record decisions")
-        policy = ctx.services.get("security_policy")
+        policy = getattr(approvals, "policy", None)
+        if not isinstance(policy, SecurityPolicy):
+            policy = ctx.services.get("security_policy")
         if not isinstance(policy, SecurityPolicy):
             # The approvals service is built with the process-wide immutable policy.
             policy = getattr(approvals, "_policy", None)

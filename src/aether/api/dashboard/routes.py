@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from aether.api.dashboard import assets, chat_render, data, render
+from aether.api.dashboard import assets, chat_render, data, render, setup_render
 from aether.api.services import ApiServices, Services
 from aether.storage.models import TaskStatus
 
@@ -33,6 +33,7 @@ EventFilter = Annotated[str | None, Query(alias="type", max_length=64)]
 
 
 def _page(
+    api: ApiServices,
     title: str,
     active: str,
     content: str,
@@ -44,7 +45,14 @@ def _page(
     html = (
         content
         if fragment
-        else render.layout(title, active, content, auth_panel=auth_panel, source=source)
+        else render.layout(
+            title,
+            active,
+            content,
+            auth_panel=auth_panel,
+            source=source,
+            setup_required=not api.provider_settings.llm_configured,
+        )
     )
     return HTMLResponse(html, headers=_HEADERS)
 
@@ -109,8 +117,33 @@ async def _thread(api: ApiServices, thread: UUID | None) -> dict[str, Any] | Non
 async def chat(api: Services, thread: UUID | None = None) -> HTMLResponse:
     threads = api.sanitize(await api.chat.threads())
     content = chat_render.chat_page(threads, await _thread(api, thread), api.clock())
-    html = render.layout("Build", "chat", content, scripts=("chat.js",))
+    if not api.provider_settings.llm_configured:
+        content = (
+            '<aside class="panel setup-banner">No model provider is configured. '
+            '<a href="/dashboard/setup">Open Setup</a> to add credentials and start building.</aside>'
+            + content
+        )
+    html = render.layout(
+        "Build",
+        "chat",
+        content,
+        scripts=("chat.js",),
+        setup_required=not api.provider_settings.llm_configured,
+    )
     return _html(html)
+
+
+@dashboard.get("/setup", response_class=HTMLResponse)
+async def setup_page(api: Services) -> HTMLResponse:
+    return _html(
+        render.layout(
+            "Setup",
+            "setup",
+            setup_render.setup_page(),
+            scripts=("setup.js",),
+            setup_required=not api.provider_settings.llm_configured,
+        )
+    )
 
 
 @dashboard.get("/chat/log", response_class=HTMLResponse)
@@ -122,13 +155,13 @@ async def chat_log(api: Services, thread: UUID) -> HTMLResponse:
 @dashboard.get("/", response_class=HTMLResponse, include_in_schema=False)
 async def overview(api: Services, fragment: Fragment = False) -> HTMLResponse:
     content = render.overview_page(await data.overview(api), api.clock())
-    return _page("Overview", "overview", content, fragment, source=_source("overview"))
+    return _page(api, "Overview", "overview", content, fragment, source=_source("overview"))
 
 
 @dashboard.get("/objectives", response_class=HTMLResponse)
 async def objectives(api: Services, fragment: Fragment = False) -> HTMLResponse:
     content = render.objectives_page(await data.objectives(api), api.clock())
-    return _page("Objectives", "objectives", content, fragment, source=_source("objectives"))
+    return _page(api, "Objectives", "objectives", content, fragment, source=_source("objectives"))
 
 
 @dashboard.get("/objectives/{objective_id}", response_class=HTMLResponse)
@@ -136,6 +169,7 @@ async def objective(objective_id: UUID, api: Services, fragment: Fragment = Fals
     detail = await data.objective_detail(api, objective_id)
     content = render.objective_page(detail, api.clock())
     return _page(
+        api,
         "Objective",
         "objectives",
         content,
@@ -162,13 +196,14 @@ async def tasks(
         api.clock(),
     )
     source = _source("tasks", state=status.value if status else None, agent=agent)
-    return _page("Tasks", "tasks", content, fragment, source=source)
+    return _page(api, "Tasks", "tasks", content, fragment, source=source)
 
 
 @dashboard.get("/security", response_class=HTMLResponse)
 async def security(api: Services, fragment: Fragment = False) -> HTMLResponse:
     content = render.security_page(await data.security(api), api.clock())
     return _page(
+        api,
         "Security",
         "security",
         content,
@@ -181,13 +216,13 @@ async def security(api: Services, fragment: Fragment = False) -> HTMLResponse:
 @dashboard.get("/resources", response_class=HTMLResponse)
 async def resources(api: Services, fragment: Fragment = False) -> HTMLResponse:
     content = render.resources_page(await data.resources(api), api.clock())
-    return _page("Resources", "resources", content, fragment, source=_source("resources"))
+    return _page(api, "Resources", "resources", content, fragment, source=_source("resources"))
 
 
 @dashboard.get("/providers", response_class=HTMLResponse)
 async def providers(api: Services, fragment: Fragment = False) -> HTMLResponse:
     content = render.providers_page(await data.providers(api))
-    return _page("Providers", "providers", content, fragment, source=_source("providers"))
+    return _page(api, "Providers", "providers", content, fragment, source=_source("providers"))
 
 
 @dashboard.get("/events", response_class=HTMLResponse)
@@ -198,7 +233,9 @@ async def events(
     content = render.events_page(
         await data.events(api, event_type=event_type), event_type, api.clock()
     )
-    return _page("Events", "events", content, fragment, source=_source("events", type=event_type))
+    return _page(
+        api, "Events", "events", content, fragment, source=_source("events", type=event_type)
+    )
 
 
 @dashboard.get("/data/overview")

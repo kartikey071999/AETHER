@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -15,9 +16,13 @@ from aether.api.chat import chat_admin, chat_reads
 from aether.api.dashboard import dashboard
 from aether.api.routers import admin, reads
 from aether.api.services import ApiServices
+from aether.api.setup import ProviderSetup, setup
 from aether.config import AetherSettings, load_settings
 from aether.models.settings import ProviderSettings
 from aether.storage.database import Database
+
+if TYPE_CHECKING:
+    from aether.runtime.bootstrap import Runtime
 
 _logger = logging.getLogger("aether.api")
 
@@ -27,6 +32,7 @@ def create_app(
     *,
     database: Database | None = None,
     provider_settings: ProviderSettings | None = None,
+    runtime: "Runtime | None" = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     settings = settings if settings is not None else load_settings()
@@ -38,6 +44,7 @@ def create_app(
         provider_settings if provider_settings is not None else ProviderSettings(),
         clock=clock,
     )
+    api.setup = ProviderSetup(api, runtime)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -53,6 +60,7 @@ def create_app(
     app.include_router(admin)
     app.include_router(chat_reads)
     app.include_router(chat_admin)
+    app.include_router(setup)
     app.include_router(dashboard)
 
     @app.exception_handler(RequestValidationError)

@@ -3,7 +3,7 @@
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -20,12 +20,15 @@ from aether.communication.bus import MessageBus
 from aether.config import AetherSettings
 from aether.models.settings import ProviderSettings
 from aether.observability.recorder import EventRecorder
-from aether.observability.redaction import REDACTED, is_secret_key, redact_string
+from aether.observability.redaction import REDACTED, is_secret_key, redact_string, register_secrets
 from aether.runtime.control import TaskControl
 from aether.runtime.security import build_security_policy
 from aether.security.permissions import PermissionService
 from aether.security.readonly import PermissionView
 from aether.storage.database import Database
+
+if TYPE_CHECKING:
+    from aether.api.setup import ProviderSetup
 
 Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT)]
 Offset = Annotated[int, Query(ge=0)]
@@ -36,6 +39,8 @@ _REFERENCE_KEYS = frozenset(
 
 
 class ApiServices:
+    setup: "ProviderSetup"
+
     def __init__(
         self,
         settings: AetherSettings,
@@ -67,6 +72,22 @@ class ApiServices:
                     if value is not None and value.get_secret_value()
                 }
                 | {make_url(settings.database_url.get_secret_value()).password or ""},
+                key=len,
+                reverse=True,
+            )
+        )
+        register_secrets(values)
+
+    def register_secrets(self, values: list[SecretStr | None]) -> None:
+        register_secrets(values)
+        self._secret_values = tuple(
+            sorted(
+                set(self._secret_values)
+                | {
+                    value.get_secret_value()
+                    for value in values
+                    if value and value.get_secret_value()
+                },
                 key=len,
                 reverse=True,
             )

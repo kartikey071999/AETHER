@@ -26,6 +26,7 @@ NAV = (
     ("resources", "/dashboard/resources", "Resources", "g r"),
     ("providers", "/dashboard/providers", "Providers", "g p"),
     ("events", "/dashboard/events", "Events", "g e"),
+    ("setup", "/dashboard/setup", "Setup", ""),
 )
 SHORTCUTS = (
     ("/", "Focus the row filter"),
@@ -45,6 +46,7 @@ SHORTCUTS = (
     ("?", "Show this help"),
 )
 ICONS = {
+    "setup": "M3 8h10M8 3v10",
     "chat": "M2.5 3h11v7.5h-6.5l-3 2.5v-2.5h-1.5z",
     "overview": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
     "objectives": "M8 1.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM8 5a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
@@ -262,12 +264,14 @@ def task_attr(task_id: Any) -> str:
     return f'data-task-id="{esc(task_id)}"' if task_id else ""
 
 
-def _nav(active: str) -> str:
+def _nav(active: str, setup_required: bool = False) -> str:
     return "".join(
         f'<a href="{href}"{" aria-current=page" if key == active else ""}>'
         f'{icon(key)}<span class="nav-label">{esc(label)}</span>'
         f'<kbd class="nav-key">{esc(keys)}</kbd></a>'
-        for key, href, label, keys in NAV
+        for key, href, label, keys in (
+            sorted(NAV, key=lambda item: item[0] != "setup") if setup_required else NAV
+        )
     )
 
 
@@ -293,6 +297,7 @@ def layout(
     auth_panel: str = "",
     source: str = "",
     scripts: Sequence[str] = (),
+    setup_required: bool = False,
 ) -> str:
     label = next((name for key, _, name, _ in NAV if key == active), title)
     return (
@@ -308,7 +313,7 @@ def layout(
         '<aside class="sidebar"><a class="brand" href="/dashboard">'
         f'<svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="{ICONS["mark"]}"/>'
         "</svg><span>AETHER</span></a>"
-        f'<nav class="nav" aria-label="Sections">{_nav(active)}</nav>'
+        f'<nav class="nav" aria-label="Sections">{_nav(active, setup_required)}</nav>'
         '<div class="sidebar-foot">'
         '<span id="api-status" class="badge s-unknown">api: checking</span>'
         '<span class="foot-actions">'
