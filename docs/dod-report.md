@@ -24,8 +24,10 @@ the gap is named (none at present). **Not met** = not shown to work.
 > resumed requests re-alert (#58), message contracts enforced by the engine (#60), CI on GitHub
 > (#61, Ubuntu and Windows, Python 3.12–3.14), `aether models reconcile-reservations` (#62),
 > LEDGER's own example checks in an isolated run (#64), the Build chat showing FORGE's code and
-> LEDGER's verdict (#65) and the user-criteria fallback when research adopts nothing (#66). The
-> gaps and incomplete features below reflect that. Test totals are still the 2026-11-30 figures.
+> LEDGER's verdict (#65) and the user-criteria fallback when research adopts nothing (#66). In this
+> batch, T-089 makes ORCHESTR's final update name a user-specified requirement ("Built from your own
+> criteria"); it is not merged yet.
+> The gaps and incomplete features below reflect that. Test totals are still the 2026-11-30 figures.
 
 ## Summary
 
@@ -282,8 +284,10 @@ is green on this host. The 13 skips (7 PostgreSQL, 6 live-provider) were not run
 - If research adopts no approach, the objective can end blocked after the requirement wait,
   unless the request has completion criteria: then SCOUT raises a `User-specified` requirement
   from them. The Build chat has Resume and Cancel for a blocked or paused request (#56).
-- Open: WARDEN's approval of LEDGER's second run has not been observed live, and MUSE's answer
-  does not yet name a user-specified requirement.
+- Open: WARDEN's approval of LEDGER's second run has not been observed live.
+- T-089 makes ORCHESTR's final update include "Built from your own criteria: <requirement title>"
+  for a user-specified requirement, so MUSE's answer names it. That change is not yet in this
+  branch's code; this report assumes it lands with T-089.
 - Model quality, cost and limits depend on the configured providers; the 6 live-provider tests
   were not run. Provider keys saved on the Setup page are DPAPI-encrypted per value
   (current-user scope, app-specific entropy) with a user-only DACL on Windows; on other platforms

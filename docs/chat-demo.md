@@ -197,8 +197,6 @@ The full capability flow with mock models is in [e2e.md](e2e.md).
   for what those checks do and do not cover.
 - **Open: WARDEN's approval of LEDGER's second run has not been seen live.** The second run
   needs its own WARDEN decision. Tests cover that path, but no live chat run has shown it yet.
-- **Open: MUSE's answer does not yet name a user-specified requirement.** When the requirement
-  comes from your criteria (see step 5), the answer does not say so.
 - **Read-only access to references.** The grant allows fetching pages from the listed hosts
   only. Nothing else is opened up, and high-impact actions still need an explicit approval.
 - **Single user, local only.** The page is meant for `127.0.0.1` with one shared token. It has no
