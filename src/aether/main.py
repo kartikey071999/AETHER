@@ -81,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     queue.add_argument(
         "--limit", type=_positive_int, default=50, help="number of tasks to show (default: 50)"
     )
+    status = commands.add_parser(
+        "status",
+        help="show in plain text what AETHER is doing now (read-only; no runtime needed)",
+    )
+    status.add_argument("--json", action="store_true", help="print the same data as JSON")
     commands.add_parser(
         "check-config", help="validate configuration without connecting to services"
     )
@@ -290,6 +295,29 @@ def _queue_command(agent: AgentId, *, finished: bool, limit: int) -> int:
         return 1
     for line in format_queue_lines(panel):
         print(line)
+    return 0
+
+
+def _status_command(*, as_json: bool) -> int:
+    from aether.status_view import format_status_lines, report_json, status_report
+
+    async def read() -> dict[str, Any]:
+        database = Database.from_settings(load_settings())
+        try:
+            return await status_report(database.sessions)
+        finally:
+            await database.close()
+
+    try:
+        report = asyncio.run(read())
+    except Exception as error:  # noqa: BLE001 - report any failure without a traceback
+        print(f"Reading the status failed: {type(error).__name__}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(report_json(report), indent=2))
+    else:
+        for line in format_status_lines(report):
+            print(line)
     return 0
 
 
@@ -750,6 +778,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     if arguments.command == "agents":
         for definition in AGENT_DEFINITIONS:
             print(f"{definition.agent_id.value}: {definition.responsibility}")
+        return
+
+    if arguments.command == "status":
+        status = _status_command(as_json=arguments.json)
+        if status:
+            raise SystemExit(status)
         return
 
     if arguments.command == "check-config":
