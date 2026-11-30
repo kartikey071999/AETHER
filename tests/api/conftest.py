@@ -83,7 +83,7 @@ def client(tmp_path, api_schema) -> Iterator[TestClient]:
         model_budgets={"groq/model-a": BudgetPolicy(max_requests_per_day=7)},
     )
     app = create_app(settings, provider_settings=providers)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
 
 

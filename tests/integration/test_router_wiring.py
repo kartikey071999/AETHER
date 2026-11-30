@@ -351,7 +351,7 @@ async def test_setup_api_reloads_running_facades_and_web_token(runtime, monkeypa
     facade = _models(runtime, AgentId.SCOUT)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
-        base_url="http://testserver",
+        base_url="http://127.0.0.1",
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
         saved = await client.put("/setup/providers/groq", json={"groq_api_key": credential})
