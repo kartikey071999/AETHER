@@ -8,11 +8,15 @@ router; the run must still finish, never loop and never spam the user.
 
 import asyncio
 from pathlib import Path
+from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
 from aether.agents.forge.schemas import ForgeConfig
+from aether.agents.orchestr.planner import DEFAULT_CRITERIA
 from aether.agents.scout import workflow as scout_workflow
+from aether.communication.contracts import ObjectiveCreatePayload, build_message
 from aether.communication.messages import AgentId, MessageType
 from aether.models import CompletionRequest, CompletionResponse
 from aether.models.budgets import BudgetExceeded
@@ -20,6 +24,8 @@ from aether.models.providers import MockProvider
 from aether.observability.recorder import split_legacy_payload
 from aether.runtime.resource_monitor import HostResources, ResourceMonitor
 from aether.runtime.scenario import (
+    OBJECTIVE_DESCRIPTION,
+    OBJECTIVE_TITLE,
     CapabilityScenario,
     ScenarioTimeout,
     ScenarioTiming,
@@ -28,7 +34,9 @@ from aether.runtime.scenario import (
     collect_trace,
     format_trace,
     scenario_settings,
+    wait_for,
 )
+from aether.storage.models import ObjectiveRecord
 
 PATH_TIMEOUT = 60.0
 
@@ -73,8 +81,39 @@ def _finished_or_escalated(trace: ScenarioTrace) -> bool:
     return capability_finished(trace) or _escalated(trace)
 
 
+async def _submit_without_criteria(scenario: CapabilityScenario, *, tag: str) -> UUID:
+    """Submit the scenario objective as the user, but without any completion criteria."""
+    assert scenario.runtime is not None
+    title = f"{OBJECTIVE_TITLE} ({tag})"
+    await scenario.runtime.engine.bus.publish(
+        build_message(
+            AgentId.MUSE,
+            AgentId.ORCHESTR,
+            ObjectiveCreatePayload(
+                title=title,
+                description=OBJECTIVE_DESCRIPTION,
+                priority=70,
+                completion_criteria=[],
+                rationale="User request without completion criteria",
+            ),
+        )
+    )
+
+    async def created() -> UUID | None:
+        async with scenario.runtime.database.sessions() as session:
+            return await session.scalar(
+                select(ObjectiveRecord.id).where(ObjectiveRecord.title == title)
+            )
+
+    return await wait_for(created, timeout=30.0)
+
+
 async def _run(scenario: CapabilityScenario, predicate, *, tag: str) -> ScenarioTrace:
     objective_id = await scenario.submit_objective(tag=tag)
+    return await _wait(scenario, objective_id, predicate)
+
+
+async def _wait(scenario: CapabilityScenario, objective_id: UUID, predicate) -> ScenarioTrace:
     try:
         await scenario.run_until(objective_id, predicate, timeout=PATH_TIMEOUT)
     except ScenarioTimeout as error:
@@ -136,17 +175,20 @@ async def test_nothing_adoptable_escalates_once_within_the_requirement_wait(
 ) -> None:
     # SCOUT's no-model path cannot adopt anything: FORGE must not stay pending forever.
     monkeypatch.setattr(scout_workflow, "conventional_fallback", lambda *args: None)
-    # Without explicit user criteria no user-specified requirement replaces the adoption (T-082).
-    monkeypatch.setattr(scout_workflow, "explicit_user_criteria", lambda objective: [])
     scenario = CapabilityScenario(
         scenario_settings(tmp_path),
         model_providers=[ExhaustedProvider()],
         timing=ScenarioTiming(requirement_wait_seconds=5.0),
     )
     async with scenario:
-        trace = await _run(scenario, _escalated, tag="exhausted-unadoptable")
+        # The user gave no criteria, so ORCHESTR applies its defaults and SCOUT creates no
+        # user-specified requirement in place of the adoption that never happened (T-082).
+        objective_id = await _submit_without_criteria(scenario, tag="exhausted-unadoptable")
+        trace = await _wait(scenario, objective_id, _escalated)
     report = _report(trace)
 
+    assert not scout_workflow.explicit_user_criteria(trace.objective), report
+    assert tuple(trace.objective.completion_criteria) in set(DEFAULT_CRITERIA.values()), report
     assert not trace.requirements, report
     escalations = trace.decisions("escalated")
     assert len(escalations) == 1, report
