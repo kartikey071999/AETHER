@@ -10,7 +10,11 @@ from aether.agents.ledger import LedgerAgent
 from aether.agents.rogue import RogueAgent
 from aether.agents.scout import ScoutAgent
 from aether.agents.scout.schemas import ResearchLimits
-from aether.agents.scout.workflow import USER_REQUIREMENT_PREFIX, user_requirement_id
+from aether.agents.scout.workflow import (
+    USER_REQUIREMENT_PREFIX,
+    explicit_user_criteria,
+    user_requirement_id,
+)
 from aether.agents.work_queue import AgentWorkQueue, WorkQueueService
 from aether.communication.contracts import (
     ResearchConsolidatedPayload,
@@ -22,6 +26,7 @@ from aether.storage.models import (
     CapabilityRecord,
     FindingStatus,
     MessageRecord,
+    ObjectiveRecord,
     RequirementRecord,
     ResearchFindingRecord,
     TaskRecord,
@@ -252,6 +257,40 @@ async def test_no_user_requirement_without_a_user_request_and_explicit_criteria(
     )
     assert await records(context, RequirementRecord) == []
     assert await messages_of(context, MessageType.REQUIREMENT_EVALUATED) == []
+
+
+DEFAULT_LIKE = ["The change is implemented and verified against its acceptance criteria"]
+
+
+async def test_criteria_the_user_wrote_count_even_when_they_match_a_default(context):
+    # The intake flag, not the text, says who wrote them; the default-text rule is a fallback.
+    objective_id = await user_objective(
+        context, completion_criteria=DEFAULT_LIKE, criteria_from_user=True
+    )
+    await ScoutAgent(NO_FOLLOW_UP).handle_message(
+        await finding_message(context, objective_id), context
+    )
+    [requirement] = await records(context, RequirementRecord)
+    assert requirement.acceptance_criteria == DEFAULT_LIKE
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"created_by": "ORCHESTR"}, id="not created by the user"),
+        pytest.param({"generated_by_agent": True}, id="agent-generated"),
+        pytest.param({"completion_criteria": []}, id="no criteria"),
+    ],
+)
+def test_user_criteria_flag_does_not_override_the_other_conditions(overrides):
+    values = {
+        "created_by": AgentId.MUSE.value,
+        "generated_by_agent": False,
+        "completion_criteria": CRITERIA,
+        "criteria_from_user": True,
+    }
+    values.update(overrides)
+    assert explicit_user_criteria(ObjectiveRecord(**values)) == []
 
 
 async def test_no_user_requirement_for_an_inactive_objective(context):
