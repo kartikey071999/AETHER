@@ -55,7 +55,9 @@ class ApiServices:
         self.repository = ApiRepository(database.sessions, clock=clock)
         self.bus = MessageBus(database.sessions, clock=clock)
         self.control = TaskControl(database.sessions, actor="API", clock=clock)
-        self.chat = ChatService(database.sessions, self.bus, clock=clock)
+        self.chat = ChatService(
+            database.sessions, self.bus, workspace_dir=settings.workspace_dir, clock=clock
+        )
         self.clock = clock
         self._muse: AgentContext | None = None
         values = [settings.api_token, settings.database_url]
