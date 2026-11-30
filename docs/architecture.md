@@ -27,7 +27,7 @@ user ── chat / API ──► MUSE ──objective.create──► ORCHESTR �
 | Communication | [`communication/`](../src/aether/communication/) | Message bus, message types, payload contracts |
 | Security | [`security/`](../src/aether/security/), [`tools/`](../src/aether/tools/) | Policy, permissions, approvals, tool adapters |
 | Skills and workflows | [`skills/`](../src/aether/skills/), [`workflows/`](../src/aether/workflows/) | Reusable building blocks and resumable DAGs |
-| Models | [`models/`](../src/aether/models/) | Provider routing, budgets, circuit breakers (see the README's model-provider section) |
+| Models | [`models/`](../src/aether/models/) | Provider routing, budgets, circuit breakers (see the README's model-provider section). Interrupted budget reservations are released by `aether models reconcile-reservations` or, when enabled, at startup |
 | Storage | [`storage/`](../src/aether/storage/), [`migrations/`](../migrations/) | SQLAlchemy records, repositories, Alembic |
 | Observability | [`observability/`](../src/aether/observability/) | Typed events, logs, spool, retention |
 | Interface | [`api/`](../src/aether/api/), [`chat/`](../src/aether/chat/), [`main.py`](../src/aether/main.py) | REST API, dashboard, chat intake, CLI |
@@ -54,6 +54,11 @@ configures logging, applies retention, replays the event spool and starts the en
 Each agent gets its own context: a read-only permission view, an `AgentTools` facade bound to its
 identity, its skills and workflows, and its work queue. Only WARDEN receives the approval service
 and the security policy.
+
+Before dispatch the engine checks each message against the receiving agent's accepted types and
+the payload contract (`validate_message`). A message that breaks either is marked failed with a
+structured `contract_violation` result (violation kind, route and the contract's own description;
+no payload values), and the handler never runs.
 
 `EngineLimits` defaults: 2 concurrent tasks, 1800 s task timeout, 60 s lease and message-claim
 TTL, 1 s scheduler interval, 15 s recovery interval, 30 s agent tick.
@@ -102,11 +107,11 @@ that [`agents/factory.py`](../src/aether/agents/factory.py) loads; the shared ba
 
 | Agent | Package | What it does |
 |-------|---------|--------------|
-| **ORCHESTR** | [`agents/orchestr/`](../src/aether/agents/orchestr/) | Accepts objectives, plans a dependency graph from deterministic templates (capability, research or implementation; an LLM may only refine it), releases tasks, tracks blockers, escalates, completes objectives and asks MUSE to tell the user. It also pauses and resumes work under resource pressure. |
-| **SCOUT** | [`agents/scout/`](../src/aether/agents/scout/) | Conventional research, consolidation of findings, the roadmap and requirements. It alone decides which approach is adopted (one per objective). |
+| **ORCHESTR** | [`agents/orchestr/`](../src/aether/agents/orchestr/) | Accepts objectives, plans a dependency graph from deterministic templates (capability, research or implementation; an LLM may only refine it), releases tasks, tracks blockers, escalates, completes objectives and asks MUSE to tell the user. It also pauses and resumes work under resource pressure, and grants a user's reference URLs for read-only fetching. A resumed objective starts a new requirement-wait episode. |
+| **SCOUT** | [`agents/scout/`](../src/aether/agents/scout/) | Conventional research, consolidation of findings, the roadmap and requirements. It alone decides which approach is adopted (one per objective). If none is adopted for a user request that has completion criteria, it raises a `User-specified` requirement from those criteria. |
 | **ROGUE** | [`agents/rogue/`](../src/aether/agents/rogue/) | Unconventional alternatives and critique, with a curated fallback when no model is available. It submits findings to SCOUT and never adopts anything itself. |
 | **FORGE** | [`agents/forge/`](../src/aether/agents/forge/) | Builds in a per-task workspace from a deterministic template or a validated LLM plan, with preflight checks, a journal and rollback. It never certifies its own work and sends `verification.request` to LEDGER. |
-| **LEDGER** | [`agents/ledger/`](../src/aether/agents/ledger/) | Keeps the requirements ledger and verifies independently. It runs the tests itself through the allow-listed `run_process` tool, parses the result and maps each criterion to an executed test. Deterministic; no model calls. |
+| **LEDGER** | [`agents/ledger/`](../src/aether/agents/ledger/) | Keeps the requirements ledger and verifies independently. It runs FORGE's tests itself through the allow-listed `run_process` tool, parses the result and maps each criterion to an executed test. For criteria with quoted examples it also writes and runs its own checks in a second isolated run (see [ledger-authored-tests.md](ledger-authored-tests.md)). Deterministic; no model calls. |
 | **WARDEN** | [`agents/warden/`](../src/aether/agents/warden/) | Reviews operations against deterministic rules and records decisions bound to the operation's input hash. An optional LLM risk summary is advisory only. |
 | **MUSE** | [`agents/muse/`](../src/aether/agents/muse/) | Prepares user-facing communication from an ORCHESTR request. It renders deterministically, keeps preferences, suppresses duplicate notices and writes outbox files. It accepts only `communication.request` from ORCHESTR. |
 
@@ -123,9 +128,11 @@ approved requirement exists, and ORCHESTR escalates once if none appears within
 For each completion criterion LEDGER tries, in order: an explicit test mapping, a match on the
 test name, and a match on the test's code. The code match parses the test source with `ast`
 (never importing it): a test supports a criterion if it uses every quoted literal from the
-criterion, or its docstring states the criterion. A capability is verified only when every
-criterion has a passing test. Verdicts are `verified`, `failed` or `inconclusive`.
-LEDGER-authored tests are not implemented yet.
+criterion, or its docstring states the criterion. A criterion that gives quoted input/output
+examples also gets LEDGER's own checks, generated from the criterion and run in a separate pytest
+process; the criterion passes only if FORGE's evidence and those checks both pass. A capability is
+verified only when every criterion has a passing test. Verdicts are `verified`, `failed` or
+`inconclusive`. The rules are in [ledger-authored-tests.md](ledger-authored-tests.md).
 
 ## Communication
 
@@ -134,7 +141,8 @@ LEDGER-authored tests are not implemented yet.
 - [`communication/contracts.py`](../src/aether/communication/contracts.py): a frozen Pydantic
   payload model per message type, plus the `ROUTES` and `SENDERS` tables. `validate_message` and
   `check_route` reject a message with the wrong payload, sender or target, so each agent can only
-  send what its role allows.
+  send what its role allows. The engine applies these checks before dispatch (see
+  [Runtime](#runtime)).
 - [`communication/bus.py`](../src/aether/communication/bus.py): `MessageBus` stores messages in
   the database. `publish` is idempotent; `claim` takes a message with an expiry;
   `mark_processing` / `mark_processed` / `mark_failed` settle it; `renew_claims`,
@@ -174,6 +182,11 @@ Twelve tools are registered: `deliver_outbox_message`, `docs.search`, `github.re
 
 When a user pastes a URL in chat, ORCHESTR records a read-only `web_fetch` grant for that host,
 for that objective, for 24 hours. See [chat-demo.md](chat-demo.md).
+
+LEDGER has one narrow extra write grant, `verification.author`, which allows `file_write` only
+for a generated `test_ledger_<hex>.py` directly under `_ledger_checks` in a task workspace. The
+policy enforces that path and file-name rule, and no other agent can write there. Details are in
+[ledger-authored-tests.md](ledger-authored-tests.md).
 
 ## Skills and workflows
 
@@ -222,8 +235,8 @@ and `create`.
 `/objectives`, `/tasks`, `/requirements`, `/capabilities`, `/security/*`, `/scheduler/decisions`,
 `/resources`, `/errors`, `/executions`, `/tests`, `/events`, `/messages`, `/providers/usage`).
 Writes need `AETHER_API_TOKEN` as a Bearer token: `POST /objectives`,
-`POST /authorizations/{id}/respond`, `POST /tasks/{id}/pause|cancel|resume` and
-`POST /chat/messages` ([`api/chat.py`](../src/aether/api/chat.py)).
+`POST /authorizations/{id}/respond`, `POST /tasks/{id}/pause|cancel|resume`, `POST /chat/messages`
+and `POST /chat/objectives/{id}/cancel|resume` ([`api/chat.py`](../src/aether/api/chat.py)).
 
 The dashboard in [`api/dashboard/`](../src/aether/api/dashboard/) is server-rendered with a CSP
 that forbids inline scripts. Pages: overview, objectives, tasks, security, resources, providers,
