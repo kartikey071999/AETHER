@@ -143,9 +143,39 @@ def _request(turn: dict[str, Any], now: datetime) -> str:
     )
 
 
+NO_APPROACH = "no adoptable approach"
+RESUME_NOTE = (
+    "Resume starts a fresh 10-minute wait for an approved requirement; it does not add a "
+    "source. If nothing is approved by then, it blocks again, and you are alerted again only "
+    "when the last alert was over an hour ago (otherwise it keeps waiting quietly)."
+)
+
+
+def _controls(objective: dict[str, Any]) -> str:
+    """Resume/Cancel for a stopped request; ``chat.js`` wires the buttons (JS-only)."""
+    if objective.get("status") not in ("blocked", "paused"):
+        return ""
+    ident = esc(objective.get("id"))
+    hint = ""
+    if NO_APPROACH in str(objective.get("status_reason") or ""):
+        hint = (
+            '<p class="muted small">Tip: send the request again with a documentation link '
+            f"so research has a source. {esc(RESUME_NOTE)}</p>"
+        )
+    return (
+        '<div class="obj-controls js-only">'
+        f'<button type="button" class="obj-action" data-action="resume" data-objective="{ident}">'
+        "Resume</button>"
+        f'<button type="button" class="obj-action deny" data-action="cancel" '
+        f'data-objective="{ident}">Cancel</button>'
+        f"{hint}</div>"
+    )
+
+
 def _work(turn: dict[str, Any], now: datetime) -> str:
     status = str(turn.get("status") or "queued")
     objective = turn.get("objective")
+    controls = ""
     if objective is None:
         body = '<p class="muted small">Queued for ORCHESTR&hellip;</p>'
         title = "Queued"
@@ -157,6 +187,7 @@ def _work(turn: dict[str, Any], now: datetime) -> str:
             f'<a class="small" href="/dashboard/objectives/{esc(objective.get("id"))}">'
             "Open objective</a>"
         )
+        controls = _controls(objective)
     answer = turn.get("answer")
     answer_html = (
         f'<div class="answer"><div class="answer-head">MUSE &middot; '
@@ -167,7 +198,7 @@ def _work(turn: dict[str, Any], now: datetime) -> str:
     return (
         f'<article class="turn turn-aether s-{css_token(status)}">'
         f'<div class="work-head"><span class="work-title">{esc(title)}</span>{badge(status)}'
-        f"{link}</div>{body}{answer_html}</article>"
+        f"{link}</div>{body}{answer_html}{controls}</article>"
     )
 
 
