@@ -47,3 +47,18 @@ use authenticated HTTPS before exposing the dashboard to another machine.
 Credential file persistence and audit persistence are not a distributed
 transaction: a reported audit failure after saving means the credentials are
 already effective; check status before retrying.
+
+## Interrupted model calls
+
+If AETHER stops during a model call, that call's budget reservation stays in the ledger and
+keeps counting against the budget until it is released. Two ways to release stale reservations:
+
+- `uv run aether models reconcile-reservations --dry-run` lists the stale ones without changing
+  anything; run it again without `--dry-run` to release them. `--older-than SECONDS` sets the age
+  (default 3600). Values below 1200 are refused unless you add `--force`, because a live call's
+  reservation could then be released.
+- `AETHER_PROVIDER_RECONCILE_RESERVATIONS_ON_STARTUP=true` releases reservations older than 1200
+  seconds (twice the 600-second maximum call timeout) when the runtime starts. It is off by default.
+
+Each released reservation is recorded as a `provider.usage_recorded` event.
+
