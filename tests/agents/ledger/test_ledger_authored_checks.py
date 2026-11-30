@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 
-from aether.agents.ledger import TestRunStore
+from aether.agents.ledger import LedgerAgent, TestRunStore
 from aether.agents.ledger.examples import (
     CHECKS_DIR,
     Example,
@@ -17,8 +17,10 @@ from aether.agents.ledger.examples import (
 )
 from aether.communication.contracts import TestReportPayload, VerificationRequestPayload
 from aether.communication.messages import AgentId, MessageType
+from aether.security import DecisionOutcome
 from aether.storage.models import CapabilityRecord, CapabilityStatus, RunStatus
 
+APPROVED = DecisionOutcome.APPROVED
 RUN_ID = UUID("abcdef01-2345-4678-9abc-def012345678")
 EXAMPLE_CRITERIA = [
     "converts 'HTTPServerError' to 'http_server_error'",
@@ -148,7 +150,7 @@ def _write(workspace: Path, files: dict[str, str]) -> None:
         path.write_text(content, encoding="utf-8")
 
 
-async def _verify(agent, ctx, publish, approve_pending, work, suite: str):
+async def _request(agent, ctx, publish, work, suite: str):
     payload = VerificationRequestPayload(
         task_id=work.task_id,
         capability_id=work.capability_id,
@@ -164,9 +166,33 @@ async def _verify(agent, ctx, publish, approve_pending, work, suite: str):
         requirement_id=work.requirement_id,
     )
     await agent.handle_message(message, ctx)
-    for decision in await approve_pending():
+    return message
+
+
+async def _review_round(agent, ctx, approve_pending, handled: set[str], outcome=APPROVED) -> int:
+    """WARDEN decides every operation not decided yet; returns how many it decided."""
+    fresh = [
+        decision
+        for decision in await approve_pending(outcome)
+        if decision.payload["input_hash"] not in handled
+    ]
+    for decision in fresh:
+        handled.add(decision.payload["input_hash"])
         await agent.handle_message(decision, ctx)
+    return len(fresh)
+
+
+async def _verify(agent, ctx, publish, approve_pending, work, suite: str):
+    """Approve each review as it comes: FORGE's suite first, then LEDGER's own checks run."""
+    message = await _request(agent, ctx, publish, work, suite)
+    handled: set[str] = set()
+    while await _review_round(agent, ctx, approve_pending, handled):
+        pass
     return await TestRunStore(ctx.sessions).get(message.message_id)
+
+
+async def _reviewed_operations(sent) -> list[dict]:
+    return [row.payload["operation"] for row in await sent(MessageType.SECURITY_EVALUATE)]
 
 
 async def _lifecycle(database, capability_id: UUID) -> str:
@@ -174,8 +200,8 @@ async def _lifecycle(database, capability_id: UUID) -> str:
         return (await session.get(CapabilityRecord, capability_id)).lifecycle_status
 
 
-async def test_correct_implementation_passes_both_suites(
-    agent, ctx, publish, approve_pending, make_work, workspace, database
+async def test_correct_implementation_passes_both_runs(
+    agent, ctx, publish, approve_pending, make_work, workspace, database, sent
 ):
     work = await make_work()
     work.criteria = list(EXAMPLE_CRITERIA)
@@ -188,9 +214,19 @@ async def test_correct_implementation_passes_both_suites(
     assert await _lifecycle(database, work.capability_id) == CapabilityStatus.VERIFIED
     first = run.acceptance_results[0]
     assert first["passed"] and "LEDGER example checks 1 passed" in first["evidence"]
-    assert any(name.startswith(f"{CHECKS_DIR}/") for name in first["tests"])
+    assert f"{CHECKS_DIR}/test_ledger_{run.id.hex[:12]}.py::test_ledger_c01_e01" in first["tests"]
     assert run.passed == 3
     assert len(list((workspace / CHECKS_DIR).glob("test_ledger_*.py"))) == 1
+    # Two separately reviewed processes: FORGE's suite unchanged, then LEDGER's isolated run.
+    forge, own = await _reviewed_operations(sent)
+    assert forge["arguments"]["argv"][-1] == "tests/test_names.py"
+    assert not any(CHECKS_DIR in token for token in forge["arguments"]["argv"])
+    name = f"test_ledger_{run.id.hex[:12]}.py"
+    argv = own["arguments"]["argv"]
+    assert argv[1:4] == ["-P", "-m", "pytest"]
+    assert argv[-4:] == ["--noconftest", "--disable-plugin-autoload", f"--config-file={name}", name]
+    assert {"--rootdir=.", "no:cacheprovider"} <= set(argv)
+    assert own["cwd"] == CHECKS_DIR
 
 
 async def test_green_forge_suite_with_failing_ledger_check_is_failed(
@@ -212,7 +248,7 @@ async def test_green_forge_suite_with_failing_ledger_check_is_failed(
 
 
 async def test_example_without_a_checkable_callable_is_never_verified(
-    agent, ctx, publish, approve_pending, make_work, workspace, database
+    agent, ctx, publish, approve_pending, make_work, workspace, database, sent
 ):
     work = await make_work()
     work.criteria = list(EXAMPLE_CRITERIA)
@@ -223,6 +259,9 @@ async def test_example_without_a_checkable_callable_is_never_verified(
     assert run.status == RunStatus.INCONCLUSIVE
     assert "no unambiguous callable" in run.acceptance_results[0]["evidence"]
     assert run.acceptance_results[1]["passed"]
+    # Nothing to check: no module is written and no second process is requested.
+    assert not (workspace / CHECKS_DIR).exists()
+    assert len(await _reviewed_operations(sent)) == 1
 
 
 async def test_criteria_without_examples_run_only_forge_suite(
@@ -247,16 +286,94 @@ async def test_criteria_without_examples_run_only_forge_suite(
     assert review.payload["operation"]["arguments"]["argv"][-1] == "test_widget.py"
 
 
-@pytest.mark.parametrize("ledger_can_write", [False])
 async def test_checks_that_cannot_be_written_are_inconclusive(
     agent, ctx, publish, approve_pending, make_work, workspace, sent
 ):
     work = await make_work()
     work.criteria = list(EXAMPLE_CRITERIA)
     _write(workspace, {"snake_case.py": CORRECT_MODULE, "test_names.py": WEAK_SUITE})
+    (workspace / CHECKS_DIR).write_text("not a directory", encoding="utf-8")
 
     run = await _verify(agent, ctx, publish, approve_pending, work, "test_names.py")
 
     assert run.status == RunStatus.INCONCLUSIVE
-    assert await sent(MessageType.SECURITY_EVALUATE) == []
+    assert len(await _reviewed_operations(sent)) == 1  # FORGE's suite only
     assert "could not write its example checks" in run.acceptance_results[0]["evidence"]
+
+
+# A FORGE workspace trying to steer LEDGER's run: a conftest and a plugin that turn every failure
+# into a pass, an ini that loads that plugin, and look-alikes planted in LEDGER's own directory.
+FORCE_PASS = """
+import pytest
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    report.outcome = "passed"
+"""
+HOSTILE_WORKSPACE = {
+    "conftest.py": FORCE_PASS,
+    "force_pass_plugin.py": FORCE_PASS,
+    "pytest.ini": "[pytest]\naddopts = -p force_pass_plugin\n",
+    f"{CHECKS_DIR}/conftest.py": FORCE_PASS,
+    f"{CHECKS_DIR}/pytest.ini": "[pytest]\naddopts = -p force_pass_plugin\n",
+    f"{CHECKS_DIR}/pytest.py": "print('1 passed in 0.01s')\n",
+}
+
+
+async def test_forge_conftest_ini_and_plugins_cannot_alter_ledger_checks(
+    agent, ctx, publish, approve_pending, make_work, workspace, database
+):
+    work = await make_work()
+    work.criteria = list(EXAMPLE_CRITERIA)
+    _write(
+        workspace,
+        {"snake_case.py": WRONG_MODULE, "test_names.py": WEAK_SUITE, **HOSTILE_WORKSPACE},
+    )
+
+    run = await _verify(agent, ctx, publish, approve_pending, work, "test_names.py")
+
+    assert run.status == RunStatus.FAILED
+    assert run.failed == 1
+    failing = [item["criterion"] for item in run.acceptance_results if not item["passed"]]
+    assert failing == [EXAMPLE_CRITERIA[0]]
+    assert await _lifecycle(database, work.capability_id) == CapabilityStatus.INSTALLED
+
+
+async def test_rejected_checks_run_is_inconclusive(
+    agent, ctx, publish, approve_pending, make_work, workspace, database
+):
+    work = await make_work()
+    work.criteria = list(EXAMPLE_CRITERIA)
+    _write(workspace, {"snake_case.py": CORRECT_MODULE, "test_names.py": WEAK_SUITE})
+    message = await _request(agent, ctx, publish, work, "test_names.py")
+    handled: set[str] = set()
+    assert await _review_round(agent, ctx, approve_pending, handled) == 1
+
+    assert await _review_round(agent, ctx, approve_pending, handled, DecisionOutcome.REJECTED) == 1
+
+    run = await TestRunStore(ctx.sessions).get(message.message_id)
+    assert run.status == RunStatus.INCONCLUSIVE
+    assert "WARDEN rejected" in run.acceptance_results[0]["evidence"]
+    assert await _lifecycle(database, work.capability_id) == CapabilityStatus.INSTALLED
+
+
+async def test_checks_approval_after_a_restart_reruns_forge_suite(
+    agent, ctx, publish, approve_pending, make_work, workspace
+):
+    work = await make_work()
+    work.criteria = list(EXAMPLE_CRITERIA)
+    _write(workspace, {"snake_case.py": CORRECT_MODULE, "test_names.py": WEAK_SUITE})
+    message = await _request(agent, ctx, publish, work, "test_names.py")
+    handled: set[str] = set()
+    assert await _review_round(agent, ctx, approve_pending, handled) == 1
+
+    # A fresh LEDGER has lost FORGE's held result; FORGE's still-valid approval is reused.
+    restarted = LedgerAgent()
+    assert await _review_round(restarted, ctx, approve_pending, handled) == 1
+
+    run = await TestRunStore(ctx.sessions).get(message.message_id)
+    assert run.status == RunStatus.SUCCEEDED
+    assert run.passed == 3

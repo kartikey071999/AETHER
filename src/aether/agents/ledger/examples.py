@@ -1,11 +1,12 @@
 """LEDGER-authored example checks: executable assertions derived from acceptance criteria.
 
 A criterion that states concrete string examples (``converts 'HTTPServerError' to
-'http_server_error'``) is also checked by a small pytest module that LEDGER writes itself, next to
-FORGE's own tests. Everything here is pure and deterministic: examples come from a fixed grammar,
-the callable under test is found by parsing (never importing) FORGE's test code, and the module is
-rendered as text. LEDGER's own process never imports or executes FORGE code; pytest runs the module
-in the same sandboxed process as FORGE's suite. See ``docs/ledger-authored-tests.md``.
+'http_server_error'``) is also checked by a small pytest module that LEDGER writes itself into
+``<task workspace>/_ledger_checks/``. Everything here is pure and deterministic: examples come from
+a fixed grammar, the callable under test is found by parsing (never importing) FORGE's test code,
+and the module is rendered as text. LEDGER's own process never imports or executes FORGE code; the
+module runs in a second sandboxed pytest process, isolated from FORGE's conftest files, ini
+configuration and plugins (``ledger_pytest_argv``). See ``docs/ledger-authored-tests.md``.
 """
 
 import ast
@@ -16,10 +17,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from aether.agents.ledger.workflow import CriterionResult
+from aether.agents.ledger.workflow import CriterionResult, pytest_argv
 from aether.communication.contracts import TestCaseResult
 from aether.storage.models import ResultOutcome
 
+# The security policy confines LEDGER's file_write to exactly this directory and file name shape
+# (``aether.security.policy.LEDGER_CHECKS_*``).
 CHECKS_DIR = "_ledger_checks"
 MAX_EXAMPLES_PER_CRITERION = 8
 MAX_CHECKS = 64
@@ -133,9 +136,41 @@ def has_examples(criteria: Iterable[str]) -> bool:
     return any(criterion_examples(criterion) for criterion in criteria)
 
 
+def checks_filename(run_id: UUID) -> str:
+    return f"test_ledger_{run_id.hex[:12]}.py"
+
+
 def checks_path(run_id: UUID) -> str:
-    """Where LEDGER writes the run's module, relative to the pytest working directory."""
-    return f"{CHECKS_DIR}/test_ledger_{run_id.hex[:12]}.py"
+    """Where LEDGER writes the run's module, relative to the task workspace."""
+    return f"{CHECKS_DIR}/{checks_filename(run_id)}"
+
+
+def ledger_pytest_argv(python: str, run_id: UUID) -> list[str]:
+    """The isolated pytest run for LEDGER's module; meant to run with ``_ledger_checks`` as cwd.
+
+    - ``-P``: the working directory is not put on ``sys.path``, so no ``pytest.py`` planted
+      there can replace pytest itself.
+    - ``--config-file=<the module>``: a ``.py`` file carries no pytest configuration, so no
+      ``pytest.ini``/``pyproject.toml``/``tox.ini``/``setup.cfg`` of FORGE's is discovered
+      (and none of its ``addopts`` apply).
+    - ``--noconftest``: no ``conftest.py`` anywhere is loaded.
+    - ``--disable-plugin-autoload`` (pytest 8.4+): no installed plugin entry point is loaded.
+    - ``--rootdir=.`` and ``-p no:cacheprovider`` come from ``pytest_argv``.
+    """
+    name = checks_filename(run_id)
+    argv = pytest_argv(
+        python, ["--noconftest", "--disable-plugin-autoload", f"--config-file={name}", name]
+    )
+    return [argv[0], "-P", *argv[1:]]
+
+
+def ledger_cases(cases: Iterable[TestCaseResult]) -> list[TestCaseResult]:
+    """The isolated run's cases, named as paths relative to the task workspace."""
+    renamed = []
+    for case in cases:
+        name = case.name.replace("\\", "/")
+        renamed.append(case.model_copy(update={"name": f"{CHECKS_DIR}/{name}"}))
+    return renamed
 
 
 def is_ledger_case(name: str) -> bool:

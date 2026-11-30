@@ -4,8 +4,8 @@ LEDGER never trusts a success claim. A capability moves ``installed -> tested ->
 after LEDGER itself ran the acceptance suite (``python -m pytest`` through the allowlisted
 ``run_process`` tool) and every acceptance criterion passed with test evidence. Criteria that state
 quoted input/output examples are also checked by a pytest module LEDGER generates itself from the
-criteria (``examples.py``) and runs alongside FORGE's suite. Everything here is deterministic;
-LEDGER makes no LLM calls for verdicts.
+criteria (``examples.py``) and runs in a second, isolated pytest process. Everything here is
+deterministic; LEDGER makes no LLM calls for verdicts.
 """
 
 import sys
@@ -19,12 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aether.agents.base import AgentContext, BaseAgent, TaskResult, TaskResultStatus
 from aether.agents.ledger.examples import (
+    CHECKS_DIR,
     CheckPlan,
     apply_checks,
-    checks_path,
     declared_entry_point,
     has_examples,
     is_ledger_case,
+    ledger_cases,
+    ledger_pytest_argv,
     plan_checks,
     render_checks,
 )
@@ -131,6 +133,26 @@ def _as_uuid(value: object) -> UUID | None:
     return None
 
 
+def _process_verdict(
+    parsed: ParsedRun, criteria: Sequence[CriterionResult], process: Any
+) -> Verdict:
+    verdict = decide_verdict(
+        parsed, criteria, exit_code=process.exit_code, timed_out=process.timed_out
+    )
+    if process.stdout_truncated and verdict.verdict is VerificationVerdict.VERIFIED:
+        return Verdict(VerificationVerdict.INCONCLUSIVE, "pytest output was truncated")
+    return verdict
+
+
+def _add_counts(first: TestCounts, second: TestCounts) -> TestCounts:
+    return TestCounts(
+        passed=first.passed + second.passed,
+        failed=first.failed + second.failed,
+        errors=first.errors + second.errors,
+        skipped=first.skipped + second.skipped,
+    )
+
+
 def _suite_text(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -191,6 +213,9 @@ class LedgerAgent(BaseAgent):
         self._research_escalation_after = max(research_escalation_after, 1)
         # Specs of runs waiting for WARDEN, for messages that never reached the bus table.
         self._specs: dict[UUID, VerificationSpec] = {}
+        # FORGE suite results held while LEDGER's own checks run wait for WARDEN. Lost on restart,
+        # in which case FORGE's suite simply runs again (its WARDEN decision is reused within TTL).
+        self._forge_runs: dict[UUID, Any] = {}
 
     def queries(self, ctx: AgentContext) -> LedgerQueries:
         """The read-only operational-visibility service over ``ctx.sessions``."""
@@ -371,14 +396,27 @@ class LedgerAgent(BaseAgent):
     # -- verification ------------------------------------------------------------------------
 
     def _tool_args(self, spec: VerificationSpec) -> dict[str, Any]:
+        """FORGE's acceptance suite run (unchanged by LEDGER's own checks)."""
         tokens = parse_suite(spec.suite)
-        if has_examples(spec.acceptance_criteria):
-            # Depends on the criteria only, so the WARDEN-reviewed argv is stable across resumes.
-            tokens = (*tokens, checks_path(spec.run_id))
+        if any(is_ledger_case(token) for token in tokens):
+            raise UnsafeSuite("the suite must not name LEDGER's own checks")
         args: dict[str, Any] = {"argv": pytest_argv(self._python, tokens)}
         if spec.workspace:
             args["cwd"] = spec.workspace
         return args
+
+    def _ledger_tool_args(self, spec: VerificationSpec) -> dict[str, Any] | None:
+        """LEDGER's isolated run of its own checks; ``None`` when no criterion states examples.
+
+        Depends on the run id, workspace and criteria only, so the WARDEN-reviewed argv is stable
+        across resumes and can be matched to its decision.
+        """
+        if not has_examples(spec.acceptance_criteria):
+            return None
+        return {
+            "argv": ledger_pytest_argv(self._python, spec.run_id),
+            "cwd": self._workspace_path(spec, CHECKS_DIR),
+        }
 
     def _workspace_path(self, spec: VerificationSpec, name: str) -> str:
         return f"{spec.workspace}/{name}" if spec.workspace else name
@@ -405,27 +443,31 @@ class LedgerAgent(BaseAgent):
         """Write LEDGER's own example checks into the workspace; ``(plan, problem)``.
 
         The callable under test is found by parsing FORGE's suite files, never by importing them.
+        Nothing is written when no example could be tied to a callable.
         """
-        if not has_examples(spec.acceptance_criteria):
-            return None, None
         suite_files = executed_test_files(
             [
                 TestCaseResult(name=token, outcome=ResultOutcome.PASSED)
                 for token in parse_suite(spec.suite)
-                if not is_ledger_case(token)
             ]
         )
         sources = await self._read_sources(spec, suite_files, ctx)
         plan = plan_checks(spec.run_id, spec.acceptance_criteria, sources, spec.entry_point)
-        invocation = await self.invoke_tool(
-            WRITE_FILE_TOOL,
-            {
-                "path": self._workspace_path(spec, plan.path),
-                "content": render_checks(plan, spec.acceptance_criteria),
-            },
-            ctx,
-            correlation_id=spec.correlation_id,
-        )
+        if not plan.checks:
+            return plan, None
+        try:
+            invocation = await self.invoke_tool(
+                WRITE_FILE_TOOL,
+                {
+                    "path": self._workspace_path(spec, plan.path),
+                    "content": render_checks(plan, spec.acceptance_criteria),
+                },
+                ctx,
+                correlation_id=spec.correlation_id,
+            )
+        except OSError as error:
+            # The workspace is FORGE's: e.g. a file squatting on the checks directory name.
+            return None, f"LEDGER could not write its example checks: {error.strerror or error}"
         if invocation.result is not None:
             result = invocation.result
             detail = result.error or result.summary
@@ -456,25 +498,36 @@ class LedgerAgent(BaseAgent):
             args = self._tool_args(spec)
         except UnsafeSuite as error:
             return await self._finish_inconclusive(spec, f"unsafe acceptance suite: {error}", ctx)
-        plan, problem = await self._author_checks(spec, ctx)
-        if problem is not None:
-            return await self._finish_inconclusive(spec, problem, ctx)
-        invocation = await self.invoke_tool(
-            RUN_PROCESS_TOOL, args, ctx, correlation_id=spec.correlation_id
-        )
-        if invocation.result is not None:
-            result = invocation.result
-            if result.status is TaskResultStatus.WAITING_FOR_APPROVAL:
-                self._specs[spec.run_id] = spec
-                ctx.logger.info(
-                    "LEDGER verification %s waits for WARDEN review",
-                    spec.run_id,
-                    extra={"input_hash": result.outputs.get("input_hash")},
-                )
-                return run
-            reason = f"verification run {result.status.value}: {result.error or result.summary}"
-            return await self._finish_inconclusive(spec, reason, ctx)
-        return await self._evaluate_process(spec, invocation.value, ctx, plan)
+        forge = self._forge_runs.get(spec.run_id)
+        if forge is None:
+            invocation = await self.invoke_tool(
+                RUN_PROCESS_TOOL, args, ctx, correlation_id=spec.correlation_id
+            )
+            if invocation.result is not None:
+                return await self._not_run(spec, run, invocation.result, "verification run", ctx)
+            forge = invocation.value
+        return await self._evaluate_process(spec, run, forge, ctx)
+
+    async def _not_run(
+        self,
+        spec: VerificationSpec,
+        run: TestRunRecord,
+        result: TaskResult,
+        what: str,
+        ctx: AgentContext,
+    ) -> TestRunRecord:
+        """Wait for WARDEN (the run stays open) or close the run as inconclusive."""
+        if result.status is TaskResultStatus.WAITING_FOR_APPROVAL:
+            self._specs[spec.run_id] = spec
+            ctx.logger.info(
+                "LEDGER %s %s waits for WARDEN review",
+                what,
+                spec.run_id,
+                extra={"input_hash": result.outputs.get("input_hash")},
+            )
+            return run
+        reason = f"{what} {result.status.value}: {result.error or result.summary}"
+        return await self._finish_inconclusive(spec, reason, ctx)
 
     async def _test_bodies(
         self, spec: VerificationSpec, cases: Sequence[Any], ctx: AgentContext
@@ -484,45 +537,74 @@ class LedgerAgent(BaseAgent):
         return executed_test_bodies(sources, cases)
 
     async def _evaluate_process(
-        self,
-        spec: VerificationSpec,
-        process: Any,
-        ctx: AgentContext,
-        plan: CheckPlan | None = None,
+        self, spec: VerificationSpec, run: TestRunRecord, forge: Any, ctx: AgentContext
     ) -> TestRunRecord:
-        output = process.stdout.content
-        parsed = parse_pytest_output(output)
-        # FORGE's criteria evidence comes from FORGE's tests only; LEDGER's checks fold in below.
+        """Judge FORGE's suite run, then (when criteria state examples) LEDGER's own checks.
+
+        The checks run in a second, isolated pytest process (``ledger_pytest_argv``) and need
+        their own WARDEN review; FORGE's result is held until that run finishes. Both runs must
+        be clean for VERIFIED.
+        """
+        parsed = parse_pytest_output(forge.stdout.content)
+        # Cases of a stale LEDGER module FORGE's suite happened to collect are never evidence.
         forge_cases = [case for case in parsed.cases if not is_ledger_case(case.name)]
         bodies = await self._test_bodies(spec, forge_cases, ctx)
         criteria = evaluate_criteria(
             spec.acceptance_criteria, forge_cases, spec.criterion_tests, bodies
         )
-        if plan is not None:
-            criteria = apply_checks(criteria, plan, parsed.cases)
-        verdict = decide_verdict(
-            parsed, criteria, exit_code=process.exit_code, timed_out=process.timed_out
-        )
-        if process.stdout_truncated and verdict.verdict is VerificationVerdict.VERIFIED:
-            verdict = Verdict(VerificationVerdict.INCONCLUSIVE, "pytest output was truncated")
+        verdict = _process_verdict(parsed, criteria, forge)
         evidence = [
-            f"pytest_execution_run:{process.run_id}",
-            f"exit_code:{process.exit_code}",
-            f"stdout:{process.stdout_path}",
-            f"stdout_sha256:{process.stdout.content_hash}",
+            f"pytest_execution_run:{forge.run_id}",
+            f"exit_code:{forge.exit_code}",
+            f"stdout:{forge.stdout_path}",
+            f"stdout_sha256:{forge.stdout.content_hash}",
         ]
         evidence += [f"verified_execution_run:{run_id}" for run_id in spec.execution_run_ids]
-        if plan is not None:
+        duration = forge.duration_seconds
+        ledger_args = self._ledger_tool_args(spec)
+        if ledger_args is not None and verdict.verdict is VerificationVerdict.VERIFIED:
+            plan, problem = await self._author_checks(spec, ctx)
+            if problem is not None or plan is None:
+                return await self._finish_inconclusive(spec, problem or "no check plan", ctx)
+            if plan.checks:
+                invocation = await self.invoke_tool(
+                    RUN_PROCESS_TOOL, ledger_args, ctx, correlation_id=spec.correlation_id
+                )
+                if invocation.result is not None:
+                    if invocation.result.status is TaskResultStatus.WAITING_FOR_APPROVAL:
+                        self._forge_runs[spec.run_id] = forge
+                    return await self._not_run(
+                        spec, run, invocation.result, "example checks run", ctx
+                    )
+                checked = invocation.value
+                own = parse_pytest_output(checked.stdout.content)
+                cases = ledger_cases(own.cases)
+                criteria = apply_checks(criteria, plan, cases)
+                parsed = ParsedRun(
+                    cases=(*parsed.cases, *cases),
+                    counts=_add_counts(parsed.counts, own.counts),
+                    summary_found=parsed.summary_found and own.summary_found,
+                )
+                verdict = _process_verdict(parsed, criteria, checked)
+                evidence += [
+                    f"ledger_checks_execution_run:{checked.run_id}",
+                    f"ledger_checks_exit_code:{checked.exit_code}",
+                    f"ledger_checks_stdout:{checked.stdout_path}",
+                    f"ledger_checks_stdout_sha256:{checked.stdout.content_hash}",
+                ]
+                duration += checked.duration_seconds
+            else:
+                criteria = apply_checks(criteria, plan, ())
+                verdict = decide_verdict(parsed, criteria, exit_code=0, timed_out=False)
             evidence.append(f"ledger_example_checks:{plan.path}:{len(plan.checks)}")
-        linked_run = spec.execution_run_id or process.run_id
         return await self._finish(
             spec,
             verdict,
             parsed,
             criteria,
-            execution_run_id=linked_run,
-            report_path=str(process.stdout_path),
-            duration_seconds=process.duration_seconds,
+            execution_run_id=spec.execution_run_id or forge.run_id,
+            report_path=str(forge.stdout_path),
+            duration_seconds=duration,
             evidence=evidence,
             ctx=ctx,
         )
@@ -575,6 +657,7 @@ class LedgerAgent(BaseAgent):
             now=ctx.clock(),
         )
         self._specs.pop(spec.run_id, None)
+        self._forge_runs.pop(spec.run_id, None)
         run = await store.get(spec.run_id)
         assert run is not None
         await self._after_finish(spec, run, verdict.reason, ctx, replay=False)
@@ -618,10 +701,15 @@ class LedgerAgent(BaseAgent):
             if spec is None or spec.problem is not None:
                 continue
             try:
-                operation = ctx.tools.build_operation(RUN_PROCESS_TOOL, self._tool_args(spec))
+                arguments = [self._tool_args(spec), self._ledger_tool_args(spec)]
+                hashes = {
+                    ctx.tools.build_operation(RUN_PROCESS_TOOL, args).input_hash
+                    for args in arguments
+                    if args is not None
+                }
             except (UnsafeSuite, ValueError):
                 continue
-            if operation.input_hash != payload.input_hash:
+            if payload.input_hash not in hashes:
                 continue
             if payload.decision is DecisionOutcome.APPROVED:
                 await self.verify(spec, ctx)
