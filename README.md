@@ -1,5 +1,7 @@
 # AETHER
 
+> **New here?** Read [AETHER in one page](docs/overview.md): what it does and what it can do, in plain language.
+
 A local-first Python multi-agent runtime. `aether run` and `aether serve` run the
 seven agents (ORCHESTR, SCOUT, ROGUE, FORGE, LEDGER, WARDEN, MUSE) on a durable
 message bus with a deterministic resource-aware scheduler, a default-deny security
@@ -51,6 +53,7 @@ uv run pytest
 
 | Document | Contents |
 |----------|----------|
+| [docs/overview.md](docs/overview.md) | AETHER in one page, in plain language |
 | [docs/architecture.md](docs/architecture.md) | Runtime, agents, bus, security, storage, observability, API |
 | [docs/chat-demo.md](docs/chat-demo.md) | The Build chat page: how to run it and its limitations |
 | [docs/dod-report.md](docs/dod-report.md) | Definition of Done (section 24) checked item by item, with test results and known gaps |
