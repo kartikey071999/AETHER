@@ -453,8 +453,14 @@ class SecurityPolicy:
             return "outbox message size is outside the allowed range"
         return None
 
-    def static_violation(self, operation: Operation) -> str | None:
-        """First allowlist/confinement violation of ``operation``, or ``None`` if compliant."""
+    def static_violation(
+        self, operation: Operation, *, granted_web_hosts: frozenset[str] = frozenset()
+    ) -> str | None:
+        """First allowlist/confinement violation of ``operation``, or ``None`` if compliant.
+
+        ``granted_web_hosts`` are hosts the user granted for the operation's objective; they
+        extend the web research allowlist for read-only ``web_fetch`` only.
+        """
         if OUTBOX_ARGUMENT in operation.arguments:
             violation = self.outbox_violation(operation)
             if violation is not None:
@@ -472,8 +478,9 @@ class SecurityPolicy:
                 hosts.add(target_host)
             if not hosts:
                 return "network operation does not declare its remote host"
+        granted = granted_web_hosts if operation.kind is OperationKind.WEB_FETCH else frozenset()
         for host in sorted(hosts):
-            if not self.host_allowed_for(operation.kind, host):
+            if host not in granted and not self.host_allowed_for(operation.kind, host):
                 return f"host {host!r} is not allowlisted"
         if (
             operation.kind is OperationKind.SUBPROCESS

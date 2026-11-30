@@ -35,7 +35,7 @@ async def admit(
             decision_id=grant.decision_id,
             correlation_id=correlation_id,
         )
-    violation = permissions.policy.static_violation(snapshot)
+    violation = permissions.policy.static_violation(snapshot, granted_web_hosts=grant.web_hosts)
     limits = grant.limits
     hosts = set(snapshot.hosts)
     if snapshot.kind in NETWORK_KINDS and (host := url_host(snapshot.target)) is not None:

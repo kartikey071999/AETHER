@@ -18,6 +18,7 @@ STALE_HEARTBEAT_SECONDS = 120
 WARN_RATIO = 0.7
 CRITICAL_RATIO = 0.9
 NAV = (
+    ("chat", "/dashboard/chat", "Build", "g b"),
     ("overview", "/dashboard", "Overview", "g h"),
     ("objectives", "/dashboard/objectives", "Objectives", "g o"),
     ("tasks", "/dashboard/tasks", "Tasks", "g t"),
@@ -28,6 +29,7 @@ NAV = (
 )
 SHORTCUTS = (
     ("/", "Focus the row filter"),
+    ("g b", "Go to build (chat)"),
     ("g h", "Go to overview"),
     ("g o", "Go to objectives"),
     ("g t", "Go to tasks"),
@@ -43,6 +45,7 @@ SHORTCUTS = (
     ("?", "Show this help"),
 )
 ICONS = {
+    "chat": "M2.5 3h11v7.5h-6.5l-3 2.5v-2.5h-1.5z",
     "overview": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
     "objectives": "M8 1.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM8 5a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
     "tasks": "M6 3.5h7.5M6 8h7.5M6 12.5h7.5M2.5 3.5h1M2.5 8h1M2.5 12.5h1",
@@ -282,7 +285,15 @@ def _shortcuts() -> str:
     )
 
 
-def layout(title: str, active: str, content: str, *, auth_panel: str = "", source: str = "") -> str:
+def layout(
+    title: str,
+    active: str,
+    content: str,
+    *,
+    auth_panel: str = "",
+    source: str = "",
+    scripts: Sequence[str] = (),
+) -> str:
     label = next((name for key, _, name, _ in NAV if key == active), title)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -327,7 +338,9 @@ def layout(title: str, active: str, content: str, *, auth_panel: str = "", sourc
         f"{_shortcuts()}"
         '<div id="toasts" class="toasts" role="status" aria-live="polite"></div>'
         f'<script src="{assets.url("core.js")}" defer></script>'
-        f'<script src="{assets.url("dashboard.js")}" defer></script></body></html>'
+        f'<script src="{assets.url("dashboard.js")}" defer></script>'
+        + "".join(f'<script src="{assets.url(name)}" defer></script>' for name in scripts)
+        + "</body></html>"
     )
 
 

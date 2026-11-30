@@ -303,3 +303,21 @@ async def test_engine_injects_a_work_queue_bound_to_each_agent(sessions, objecti
     assert agent.work_queue(ctx) is ctx.work
     task_id = await make_task(sessions, objective_id)
     assert [item.id for item in await ctx.work.open_tasks()] == [task_id]
+
+
+async def test_ready_task_without_attempts_left_is_blocked_not_reselected(
+    sessions, objective_id
+) -> None:
+    agent = StubAgent()
+    engine = build_engine(sessions, [agent])
+    task_id = await make_task(sessions, objective_id, attempt=3, max_attempts=3)
+
+    await engine.start()
+    try:
+        await wait_until(lambda: task_in_state(sessions, task_id, TaskStatus.BLOCKED))
+    finally:
+        await engine.stop()
+
+    assert agent.started_tasks == []
+    counts = await event_counts(sessions)
+    assert counts.get("scheduler.decision", 0) == 0

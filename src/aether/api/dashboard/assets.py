@@ -12,6 +12,7 @@ TYPES = {
     "theme.js": "text/javascript; charset=utf-8",
     "core.js": "text/javascript; charset=utf-8",
     "dashboard.js": "text/javascript; charset=utf-8",
+    "chat.js": "text/javascript; charset=utf-8",
 }
 IMMUTABLE = "public, max-age=31536000, immutable"
 REVALIDATE = "no-cache"

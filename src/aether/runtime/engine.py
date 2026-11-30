@@ -46,7 +46,12 @@ from aether.runtime.shutdown import ShutdownSignalHandler
 from aether.runtime.worker import WorkerPool
 from aether.skills.registry import AgentSkills
 from aether.storage.models import TaskRecord, TaskStatus, WorkflowStatus
-from aether.storage.repositories import ExecutionRunRepository, ResourceMeasurementRepository
+from aether.storage.repositories import (
+    ExecutionRunRepository,
+    InvalidTaskTransition,
+    ResourceMeasurementRepository,
+    TaskRepository,
+)
 from aether.workflows.builtin import builtin_workflows
 from aether.workflows.engine import WorkflowEngine
 from aether.workflows.facade import AgentWorkflows
@@ -439,6 +444,19 @@ class Engine:
         )
         async with self._sessions() as session:
             rows = (await session.scalars(statement)).all()
+        exhausted = [row for row in rows if row.attempt >= row.max_attempts]
+        for row in exhausted:
+            # A READY task that can no longer be leased would be selected forever; surface it.
+            try:
+                await TaskRepository(self._sessions).transition(
+                    row.id,
+                    TaskStatus.BLOCKED,
+                    actor=RUNTIME_ACTOR,
+                    details={"reason": "attempts exhausted", "attempt": row.attempt},
+                )
+            except InvalidTaskTransition:
+                pass  # it moved on concurrently
+        rows = [row for row in rows if row.attempt < row.max_attempts]
         candidates = {
             row.id: (
                 AgentId(row.assigned_agent),

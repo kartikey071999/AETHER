@@ -9,11 +9,12 @@ always wins over a concurrent request.
 import asyncio
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aether.agents.base import AgentContext, BaseAgent, TaskResult, TaskResultStatus
@@ -26,9 +27,10 @@ from aether.runtime.control import (
     strongest,
 )
 from aether.runtime.leases import RUNTIME_ACTOR, Lease, LeaseManager, ReleaseStage
-from aether.storage.models import TaskRecord, TaskStatus
+from aether.storage.models import EventRecord, TaskRecord, TaskStatus
 
 _MAX_ERROR_CHARS = 2000
+MAX_FREE_APPROVAL_ROUNDS = 10
 CONTROL_UNAVAILABLE = "control_unavailable"
 
 OutcomeCallback = Callable[[UUID, AgentId, TaskStatus], None]
@@ -306,7 +308,22 @@ class WorkerPool:
         except Exception as exc:
             self._logger.exception("agent %s failed task %s", running.agent.agent_id, task_id)
             return self._failure(task, lease, "task.failed", _describe(exc), True)
-        return self._from_result(task, lease, result)
+        disposition = self._from_result(task, lease, result)
+        if disposition.status is TaskStatus.WAITING_FOR_APPROVAL:
+            # Waiting for WARDEN is not a failed attempt: a step that needs several approved
+            # operations must not run out of attempts. A bounded number of rounds still counts.
+            async with self._context.sessions() as session:
+                rounds = await session.scalar(
+                    select(func.count())
+                    .select_from(EventRecord)
+                    .where(
+                        EventRecord.task_id == task_id,
+                        EventRecord.event_type == "task.waiting_for_approval",
+                    )
+                )
+            if (rounds or 0) < MAX_FREE_APPROVAL_ROUNDS:
+                disposition = replace(disposition, refund_attempt=True)
+        return disposition
 
     def _from_result(self, task: TaskRecord, lease: Lease, result: TaskResult) -> _Disposition:
         if result.status is TaskResultStatus.FAILED:

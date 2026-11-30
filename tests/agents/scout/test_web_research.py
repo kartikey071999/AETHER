@@ -217,3 +217,49 @@ async def test_unavailable_web_sources_are_skipped_not_fatal(
     assert [item.source_uri for item in evidence] == ["https://pypi.org/pypi/example-http/json"]
     assert "/private/internal.html" not in web_env.web.paths(DOCS_HOST)
     assert all(logical_host(item) != "evil.example.net" for item in web_env.web.requests)
+
+
+async def test_planned_research_step_reads_the_pages_the_user_pointed_at(
+    context: AgentContext, objective_id, web_env: WebEnv
+) -> None:
+    from aether.storage.models import ObjectiveRecord, TaskStatus
+    from aether.storage.repositories import TaskRepository
+
+    async with context.sessions() as session, session.begin():
+        objective = await session.get(ObjectiveRecord, objective_id)
+        objective.reference_urls = [f"{ARTICLE}#iterating-bytes"]
+    tasks = TaskRepository(context.sessions)
+    task_id = await tasks.create(
+        objective_id=objective_id,
+        title="Research conventional approaches: stream downloads",
+        description="Gather evidence on mainstream approaches for: stream downloads",
+        assigned_agent="SCOUT",
+    )
+    await tasks.transition(task_id, TaskStatus.READY, actor="ORCHESTR")
+    async with context.sessions() as session:
+        task = await session.get(TaskRecord, task_id)
+    ctx = replace(context, tools=AgentTools(AgentId.SCOUT, web_env.registry))
+
+    result = await ScoutAgent().execute_task(task, ctx)
+
+    assert result.status is TaskResultStatus.COMPLETED
+    # The fragment is dropped: the page itself is fetched (after robots.txt).
+    assert web_env.web.paths(DOCS_HOST) == ["/robots.txt", "/guide/article.html"]
+
+
+def test_a_recommendation_sentence_resolves_to_the_one_candidate_it_names() -> None:
+    from aether.agents.scout.schemas import FindingDraft
+
+    base = {
+        "summary": "s",
+        "candidates": [{"name": "Regex normalization"}, {"name": "Character parser"}],
+        "confidence": 0.7,
+    }
+    draft = FindingDraft.model_validate(
+        {**base, "recommendation": "Recommend Regex normalization for small inputs."}
+    )
+    assert draft.recommendation == "Regex normalization"
+    with pytest.raises(ValueError, match="recommendation must name a candidate"):
+        FindingDraft.model_validate(
+            {**base, "recommendation": "Regex normalization or a Character parser"}
+        )

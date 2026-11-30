@@ -295,3 +295,51 @@ async def test_no_model_facade_means_deterministic_plan(harness: Harness) -> Non
     assert harness.ctx.models is None
     objective_id = await harness.objective()
     assert len(await harness.tasks(objective_id)) == 6
+
+
+async def test_user_reference_urls_are_granted_before_research_and_scoped(
+    harness: Harness,
+) -> None:
+    import json
+
+    from aether.storage.repositories.user_grants import UserGrantRepository
+
+    urls = ["https://Docs.Example.dev/start#install", "http://127.0.0.1/admin"]
+    objective_id = await harness.objective(reference_urls=urls)
+    objective = await harness.get_objective(objective_id)
+    assert objective.reference_urls == urls
+    async with harness.store.sessions() as session:
+        hosts = await UserGrantRepository.active_hosts(session, objective_id, harness.clock())
+    assert hosts == {"docs.example.dev"}  # the IP address is never granted
+    scopes = [
+        json.loads(m.payload["scope"]) for m in harness.bus.of_type(MessageType.RESEARCH_REQUEST)
+    ]
+    # Fragments are dropped: the web tools only fetch whole pages.
+    assert scopes and all(
+        [source["location"] for source in scope["sources"]]
+        == ["https://Docs.Example.dev/start", "http://127.0.0.1/admin"]
+        for scope in scopes
+    )
+
+
+async def test_agents_cannot_attach_reference_urls(harness: Harness) -> None:
+    with pytest.raises(ValueError, match="only the user"):
+        ObjectiveCreatePayload(
+            title="Generated",
+            completion_criteria=["x"],
+            generated=True,
+            reference_urls=["https://evil.example.net/"],
+            **GENERATED,
+        )
+    await harness.send(
+        AgentId.SCOUT,
+        ObjectiveCreatePayload(
+            title="Scout proposal",
+            completion_criteria=["x"],
+            reference_urls=["https://evil.example.net/"],
+            **GENERATED,
+        ),
+    )
+    assert not [
+        o for o in await harness.store.list_objectives(["active"]) if o.title == "Scout proposal"
+    ]

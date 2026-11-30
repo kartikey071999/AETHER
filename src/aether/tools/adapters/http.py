@@ -97,7 +97,10 @@ ResponseInspector = Callable[[httpx.Response], None]
 
 
 def _check_url(
-    url: str, policy: SecurityPolicy, kind: OperationKind = OperationKind.HTTP_REQUEST
+    url: str,
+    policy: SecurityPolicy,
+    kind: OperationKind = OperationKind.HTTP_REQUEST,
+    granted_web_hosts: frozenset[str] = frozenset(),
 ) -> str | None:
     try:
         parsed = httpx.URL(url)
@@ -108,6 +111,8 @@ def _check_url(
     if parsed.username or parsed.password:
         return "URL credentials are not allowed"
     host = url_host(url)
+    if host is not None and kind is OperationKind.WEB_FETCH and host in granted_web_hosts:
+        return None
     if host is None or not policy.host_allowed_for(kind, host):
         return f"host {host!r} is not allowlisted"
     return None
@@ -352,7 +357,7 @@ class SafeHttp:
             ) as client,
         ):
             while True:
-                problem = _check_url(url, policy, operation.kind)
+                problem = _check_url(url, policy, operation.kind, grant.web_hosts)
                 if (
                     grant.limits.allowed_hosts is not None
                     and url_host(url) not in grant.limits.allowed_hosts

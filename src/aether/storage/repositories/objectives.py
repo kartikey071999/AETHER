@@ -31,6 +31,7 @@ class ObjectiveRepository:
         stopping_conditions: list[str] | None = None,
         generated_by_agent: bool = False,
         correlation_id: UUID | None = None,
+        reference_urls: list[str] | None = None,
     ) -> UUID:
         async with self._sessions() as session, session.begin():
             objective = ObjectiveRecord(
@@ -48,6 +49,7 @@ class ObjectiveRepository:
                 estimated_cost=estimated_cost,
                 stopping_conditions=stopping_conditions or [],
                 generated_by_agent=generated_by_agent,
+                reference_urls=reference_urls or [],
             )
             session.add(objective)
             await session.flush()

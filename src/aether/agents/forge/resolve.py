@@ -14,6 +14,7 @@ from aether.agents.forge.planning import build_template_plan, draft_with_llm, ex
 from aether.agents.forge.schemas import ForgeConfig, ForgePlan, PlanDefect, Refusal, RefusalCode
 from aether.agents.forge.store import latest_plan, save_plan
 from aether.agents.forge.templates import match_template
+from aether.security.policy import NETWORK_KINDS
 from aether.storage.models import RequirementRecord, RequirementStatus, TaskRecord
 
 _ACTIONABLE = (RequirementStatus.APPROVED.value, RequirementStatus.IN_PROGRESS.value)
@@ -177,8 +178,12 @@ async def _draft(
 ) -> ForgePlan | None:
     if ctx.tools is None:
         return None
+    # Research and reading the web are SCOUT's job: a drafted build plan works offline from the
+    # approved requirement, so network tools are not offered to the model.
     registered = {
-        info.name: (info.description, info.input_schema) for info in ctx.tools.list_tools()
+        info.name: (info.description, info.input_schema)
+        for info in ctx.tools.list_tools()
+        if info.kind not in NETWORK_KINDS
     }
     return await draft_with_llm(
         ctx,

@@ -332,6 +332,12 @@ PAYLOAD_EXAMPLES = {
         "steps": 3,
         "definition_hash": "0" * 64,
     },
+    "security.user_grant_recorded": {
+        "host": "fastapi.tiangolo.com",
+        "kind": "web_fetch",
+        "expires_at": "2026-10-31T12:00:00+00:00",
+        "granted_by": "USER",
+    },
     "workflow.definition_status_changed": {
         "name": "scout.compare",
         "version": 1,

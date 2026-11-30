@@ -159,8 +159,18 @@ async def test_container_injects_the_same_services_into_all_seven_agents(
         ctx = runtime.engine.context_for(agent_id)
         assert isinstance(ctx.permission_service, PermissionView)
         assert isinstance(ctx.tools, AgentTools) and ctx.tools.agent_id is agent_id
-        assert {tool.name for tool in ctx.tools.list_tools()} == set(security.tools.tools)
+        # Each agent sees exactly the registered tools its policy permits.
+        permitted = {
+            name
+            for name, tool in security.tools.tools.items()
+            if security.policy.permits(agent_id, tool.kind)
+        }
+        assert {tool.name for tool in ctx.tools.list_tools()} == permitted
         assert ctx.bus is runtime.engine.bus
+    forge_tools = {
+        tool.name for tool in runtime.engine.context_for(AgentId.FORGE).tools.list_tools()
+    }
+    assert "web.extract" not in forge_tools and "write_file" in forge_tools
     assert set(security.tools.tools) == {
         "run_process",
         "http_request",

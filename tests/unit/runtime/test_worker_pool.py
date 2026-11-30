@@ -290,3 +290,28 @@ async def test_lost_lease_stops_the_task_without_overwriting_new_owner(
 async def test_invalid_pool_size_is_rejected(sessions) -> None:
     with pytest.raises(ValueError):
         build_pool(sessions, max_concurrent=0)
+
+
+async def test_approval_rounds_do_not_spend_attempts_until_the_runaway_bound(
+    sessions, objective_id
+) -> None:
+    from aether.runtime.worker import MAX_FREE_APPROVAL_ROUNDS
+    from aether.storage.repositories import TaskRepository
+
+    async def approval(_task: TaskRecord) -> TaskResult:
+        return TaskResult(status=TaskResultStatus.WAITING_FOR_APPROVAL)
+
+    pool = build_pool(sessions)
+    task_id = await make_task(sessions, objective_id, max_attempts=2)
+    tasks = TaskRepository(sessions)
+    attempts = []
+    for _ in range(MAX_FREE_APPROVAL_ROUNDS + 1):
+        assert await pool.submit(task_id, StubAgent(approval))
+        await pool.join()
+        attempts.append((await get_task(sessions, task_id)).attempt)
+        # WARDEN approves the operation and hands the step back to the scheduler.
+        await tasks.transition(task_id, TaskStatus.READY, actor="WARDEN")
+    # Each WARDEN round re-runs the step without using up one of its two attempts...
+    assert attempts[:MAX_FREE_APPROVAL_ROUNDS] == [0] * MAX_FREE_APPROVAL_ROUNDS
+    # ...until the runaway bound, after which rounds count again.
+    assert attempts[-1] == 1

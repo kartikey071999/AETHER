@@ -512,3 +512,14 @@ async def test_private_resolution_for_one_host_does_not_affect_others(
         await tools.invoke(AgentId.ROGUE, "github.repo", {"owner": "example", "repo": "http"})
     result = await tools.invoke(AgentId.ROGUE, "pypi.package", {"name": "example-http"})
     assert result.status_code == 200
+
+
+async def test_section_links_fetch_the_page_and_credentials_are_still_refused(
+    tools: ToolRegistry, web: MockWeb
+) -> None:
+    result = await tools.invoke(AgentId.SCOUT, "web.extract", {"url": f"{ARTICLE}#iterating-bytes"})
+    assert result.url == ARTICLE and web.paths(DOCS_HOST)[-1] == "/guide/article.html"
+    with pytest.raises(ToolInputError):
+        await tools.invoke(
+            AgentId.SCOUT, "web.extract", {"url": f"https://user:secret@{DOCS_HOST}/guide/"}
+        )

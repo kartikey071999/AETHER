@@ -94,6 +94,25 @@ class FindingDraft(ResearchModel):
     security_considerations: list[str] = Field(default_factory=list, max_length=16)
     next_steps: list[str] = Field(default_factory=list, max_length=16)
 
+    @model_validator(mode="before")
+    @classmethod
+    def name_the_recommendation(cls, data: object) -> object:
+        """Models often recommend a candidate in a sentence; keep only the one name it cites."""
+        if not isinstance(data, dict):
+            return data
+        recommendation = data.get("recommendation")
+        candidates = data.get("candidates")
+        if not isinstance(recommendation, str) or not isinstance(candidates, list):
+            return data
+        names = [c.get("name") for c in candidates if isinstance(c, dict)]
+        names = [name for name in names if isinstance(name, str) and name.strip()]
+        if recommendation in names:
+            return data
+        cited = [name for name in names if name.strip().lower() in recommendation.lower()]
+        if len(cited) == 1:
+            return {**data, "recommendation": cited[0]}
+        return data
+
     @model_validator(mode="after")
     def check_recommendation(self) -> "FindingDraft":
         if len({candidate.name for candidate in self.candidates}) != len(self.candidates):
