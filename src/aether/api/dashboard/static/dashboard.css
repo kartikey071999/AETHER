@@ -801,6 +801,13 @@ pre.message {
 .answer-head { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); margin-bottom: 6px; }
 .prose { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 pre.code { margin: 0 0 8px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; }
+.code-files summary { cursor: pointer; color: var(--text-2); font-size: 12px; user-select: none; }
+.code-verdict { margin-left: 10px; color: var(--text-3); }
+.code-file { margin: 10px 0 0; }
+.code-name { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+.code-path { color: var(--text); }
+.code-flag { color: var(--warn, var(--text-2)); }
+.code-file pre.code { max-height: 420px; }
 .composer { position: sticky; bottom: 12px; flex-direction: column; gap: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); }
 html.js .composer.js-only { display: flex !important; }
 .composer textarea { width: 100%; resize: vertical; min-height: 64px; max-height: 40vh; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 10px; font: inherit; line-height: 1.5; }

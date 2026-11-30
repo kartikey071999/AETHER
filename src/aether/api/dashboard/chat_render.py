@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from aether.api.dashboard.render import badge, css_token, empty, esc, when
+from aether.api.dashboard.render import badge, css_token, empty, esc, human_bytes, when
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
 AGENT_ORDER = ("ORCHESTR", "SCOUT", "ROGUE", "WARDEN", "FORGE", "LEDGER", "MUSE")
@@ -103,7 +103,7 @@ def _pipeline(tasks: list[dict[str, Any]]) -> str:
     return f'<ol class="pipeline" aria-label="Agents working on this request">{"".join(cells)}</ol>'
 
 
-def _timeline(items: list[dict[str, Any]], now: datetime) -> str:
+def _timeline(items: list[dict[str, Any]], now: datetime, key: Any = "") -> str:
     if not items:
         return ""
     rows = "".join(
@@ -115,9 +115,61 @@ def _timeline(items: list[dict[str, Any]], now: datetime) -> str:
     )
     open_attr = "" if len(items) > 12 else " open"
     return (
-        f'<details class="activity"{open_attr}><summary>Agent activity '
-        f'<span class="count">{len(items)}</span></summary>'
+        f'<details class="activity" data-key="activity-{esc(key)}"{open_attr}>'
+        f'<summary>Agent activity <span class="count">{len(items)}</span></summary>'
         f'<ol class="timeline">{rows}</ol></details>'
+    )
+
+
+def verdict_line(verdict: dict[str, Any] | None) -> str:
+    """LEDGER's independent verdict in one plain sentence."""
+    if not verdict or not verdict.get("verdict"):
+        return "LEDGER has not verified this yet"
+    parts = [
+        f"{int(verdict.get('passed') or 0)} passed",
+        f"{int(verdict.get('failed') or 0)} failed",
+    ]
+    if verdict.get("errors"):
+        parts.append(f"{int(verdict['errors'])} errors")
+    return f"LEDGER: {verdict['verdict']} ({', '.join(parts)})"
+
+
+def _code_file(item: dict[str, Any]) -> str:
+    size = item.get("size")
+    meta = f" &middot; {esc(human_bytes(size))}" if size is not None else ""
+    head = f'<div class="code-name"><span class="code-path">{esc(item.get("path"))}</span>{meta}'
+    if item.get("truncated"):
+        head += ' <span class="code-flag">truncated</span>'
+    head += "</div>"
+    if item.get("note"):
+        return f'<figure class="code-file">{head}<p class="muted small">{esc(item["note"])}</p></figure>'
+    content = str(item.get("content") or "")
+    body = (
+        f'<pre class="code"><code>{esc(content)}</code></pre>'
+        if content
+        else '<p class="muted small">The file is empty.</p>'
+    )
+    return f'<figure class="code-file">{head}{body}</figure>'
+
+
+def _code(turn: dict[str, Any]) -> str:
+    """The files FORGE wrote, read-only, collapsed until opened; LEDGER's verdict stays visible."""
+    code = turn.get("code")
+    files = (code or {}).get("files") or []
+    if not files:
+        return ""
+    key = (turn.get("objective") or {}).get("id")
+    omitted = int(code.get("omitted") or 0)
+    more = (
+        f'<p class="muted small">{omitted} more file(s) were written and are not shown.</p>'
+        if omitted
+        else ""
+    )
+    return (
+        f'<details class="code-files" data-key="code-{esc(key)}"><summary>Code FORGE wrote '
+        f'<span class="count">{len(files) + omitted}</span>'
+        f'<span class="code-verdict">{esc(verdict_line(code.get("verdict")))}</span></summary>'
+        f"{''.join(_code_file(item) for item in files)}{more}</details>"
     )
 
 
@@ -181,7 +233,9 @@ def _work(turn: dict[str, Any], now: datetime) -> str:
         title = "Queued"
         link = ""
     else:
-        body = _pipeline(turn.get("tasks") or []) + _timeline(turn.get("timeline") or [], now)
+        body = _pipeline(turn.get("tasks") or []) + _timeline(
+            turn.get("timeline") or [], now, objective.get("id")
+        )
         title = str(objective.get("title") or "")
         link = (
             f'<a class="small" href="/dashboard/objectives/{esc(objective.get("id"))}">'
@@ -198,7 +252,7 @@ def _work(turn: dict[str, Any], now: datetime) -> str:
     return (
         f'<article class="turn turn-aether s-{css_token(status)}">'
         f'<div class="work-head"><span class="work-title">{esc(title)}</span>{badge(status)}'
-        f"{link}</div>{body}{answer_html}{controls}</article>"
+        f"{link}</div>{body}{answer_html}{_code(turn)}{controls}</article>"
     )
 
 
