@@ -6,9 +6,11 @@ from uuid import UUID
 from aether.agents.orchestr.env import Env
 from aether.agents.orchestr.linking import LINKED_AGENTS, objective_requirement
 from aether.agents.orchestr.planner import (
+    _RESOURCES,
     ObjectiveKind,
     PlanDocument,
     PlanError,
+    StepKind,
     TaskSpec,
     apply_refinement,
     build_plan,
@@ -232,6 +234,7 @@ async def add_rework(env: Env, objective: ObjectiveRecord, rework_id: str) -> bo
         return False
     rework_key, reverify_key = f"rework.{rework_id}", f"reverify.{rework_id}"
     depends = tuple(key for key in ("security_review",) if key in by_key)
+    # Rework repeats the FORGE implementation work, so it reserves the same RAM as that step.
     rework = TaskSpec(
         key=rework_key,
         title=f"Rework after failed verification: {objective.title}"[:200],
@@ -239,7 +242,7 @@ async def add_rework(env: Env, objective: ObjectiveRecord, rework_id: str) -> bo
         agent=AgentId.FORGE,
         depends_on=depends,
         acceptance_criteria=("All failing checks reported by verification pass",),
-        ram_mb=2048,
+        ram_mb=int(_RESOURCES[StepKind.IMPLEMENTATION]["ram_mb"]),
         disk_mb=2048,
         cpu_percent=60.0,
         interruptible=False,
