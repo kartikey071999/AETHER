@@ -25,7 +25,7 @@ approval or denial, which the browser sends to the token-guarded API endpoint.
 | --- | --- |
 | Overview | Headline counts, agent heartbeats (stale after 120 s), active objectives with progress, the task-state mix and the 10 latest errors. |
 | Objectives | Every objective with status, priority and task progress. |
-| Objective | Description and criteria, an interactive task DAG, requirements, research findings, capabilities with verification evidence, security decisions, authorization requests and the final MUSE message. |
+| Objective | Description and criteria, an interactive task DAG, requirements (those built from the user's own criteria carry a "from your criteria" badge), research findings, capabilities with verification evidence (a run that includes LEDGER's own example checks lists "FORGE's tests" and "LEDGER's own checks" separately), security decisions, authorization requests and the final MUSE message. |
 | Tasks | All tasks, filterable by state and agent. Selecting a row opens the task drawer. |
 | Security | Pending approvals with Approve and Deny buttons, plus WARDEN's decisions. |
 | Resources | CPU, RAM and disk sparklines with hover readouts, and recent measurements. |
