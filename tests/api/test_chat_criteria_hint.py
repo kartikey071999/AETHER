@@ -20,10 +20,23 @@ def test_hint_shows_when_the_request_has_no_criteria() -> None:
     assert "criteria-hint" in log("Add a slugify helper", criteria=[])
 
 
+def test_hint_stays_after_orchestr_fills_default_criteria() -> None:
+    html = log("Add a slugify helper", criteria=["It works as described."])
+    assert "criteria-hint" in html
+    assert "Default check (you did not list any)" in html
+    assert 'aria-label="Acceptance criteria"' not in html and "It works as described." in html
+
+
 def test_hint_is_absent_with_criteria_or_for_answered_questions() -> None:
     assert "criteria-hint" not in log("Add a slugify helper\n- lowercases input")
-    assert "criteria-hint" not in log("Add a helper", criteria=["lowercases input"])
+    assert "criteria-hint" not in log("Add a slugify helper\n1. lowercases input")
     assert "criteria-hint" not in log("any update?", status="answered")
+
+
+def test_the_users_own_criteria_keep_the_acceptance_label() -> None:
+    html = log("Add a helper\n- lowercases <b>input</b>", criteria=["lowercases <b>input</b>"])
+    assert 'aria-label="Acceptance criteria"' in html and "Default check" not in html
+    assert "criteria-hint" not in html and "lowercases &lt;b&gt;input&lt;/b&gt;" in html
 
 
 def test_hint_text_is_escaped_and_user_text_never_reaches_it() -> None:

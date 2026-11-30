@@ -194,8 +194,16 @@ def _request(turn: dict[str, Any], now: datetime) -> str:
         f'<li class="chip" title="{esc(url)}">{esc(host_of(str(url)))}</li>' for url in references
     )
     refs = f'<ul class="chips" aria-label="Pages to research">{chips}</ul>' if chips else ""
+    # ORCHESTR fills defaults into the objective, so only the user's own text says what they listed.
+    defaulted = bool(criteria) and _lacks_criteria(turn.get("text"))
+    label = (
+        '<p class="muted small criteria-label">Default check (you did not list any)</p>'
+        if defaulted
+        else ""
+    )
     crit = (
-        '<ul class="criteria" aria-label="Acceptance criteria">'
+        label
+        + f'<ul class="criteria" aria-label="{"Default check" if defaulted else "Acceptance criteria"}">'
         + "".join(f"<li>{esc(item)}</li>" for item in criteria)
         + "</ul>"
         if criteria
@@ -203,7 +211,7 @@ def _request(turn: dict[str, Any], now: datetime) -> str:
     )
     hint = (
         f'<p class="muted small criteria-hint">{esc(CRITERIA_HINT)}</p>'
-        if not criteria and turn.get("status") != "answered" and _lacks_criteria(turn.get("text"))
+        if turn.get("status") != "answered" and _lacks_criteria(turn.get("text"))
         else ""
     )
     return (
