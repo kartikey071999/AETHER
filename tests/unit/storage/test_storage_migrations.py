@@ -193,6 +193,48 @@ def test_message_claims_migration_backfills_inconclusive_runs_and_round_trips(
         engine.dispose()
 
 
+def test_criteria_from_user_migration_defaults_old_rows_and_round_trips(tmp_path, monkeypatch):
+    database_path = tmp_path / "criteria_from_user.db"
+    config = _alembic_config(monkeypatch, database_path)
+    engine = create_engine(f"sqlite:///{database_path.as_posix()}")
+    try:
+        command.upgrade(config, "0008_chat_demo")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO objectives (id, title, description, status, priority, "
+                    "completion_criteria, created_by, created_at, updated_at) VALUES (:id, "
+                    "'Old objective', '', 'active', 50, '[\"AC1\"]', 'MUSE', CURRENT_TIMESTAMP, "
+                    "CURRENT_TIMESTAMP)"
+                ),
+                {"id": "00000000000040008000000000000007"},
+            )
+
+        command.upgrade(config, "head")
+        assert "criteria_from_user" in {
+            c["name"] for c in inspect(engine).get_columns("objectives")
+        }
+        with engine.connect() as connection:
+            flag = connection.execute(
+                text("SELECT criteria_from_user FROM objectives")
+            ).scalar_one()
+        assert not flag
+
+        command.downgrade(config, "0008_chat_demo")
+        columns = {c["name"] for c in inspect(engine).get_columns("objectives")}
+        assert "criteria_from_user" not in columns
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT title FROM objectives")).scalar_one() == (
+                "Old objective"
+            )
+        command.upgrade(config, "head")
+        assert "criteria_from_user" in {
+            c["name"] for c in inspect(engine).get_columns("objectives")
+        }
+    finally:
+        engine.dispose()
+
+
 def test_migrations_upgrade_to_models_and_downgrade_cleanly(tmp_path, monkeypatch):
     database_path = tmp_path / "migrations.db"
     config = _alembic_config(monkeypatch, database_path)

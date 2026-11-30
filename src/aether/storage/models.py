@@ -200,6 +200,10 @@ class ObjectiveRecord(Base):
     generated_by_agent: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # True when the user's request itself carried the completion criteria (not defaults).
+    criteria_from_user: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     base_priority: Mapped[int] = mapped_column(
         Integer, nullable=False, default=50, server_default=text("50")
     )
