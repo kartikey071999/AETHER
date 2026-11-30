@@ -529,11 +529,15 @@ def serve_settings(settings: AetherSettings) -> tuple[AetherSettings, bool]:
 
 async def _serve() -> None:
     import contextlib
+    import errno
+    import socket
 
     import uvicorn
 
     from aether.api import create_app
     from aether.runtime.bootstrap import build_runtime
+
+    ready = asyncio.Event()
 
     class _Server(uvicorn.Server):
         # The runtime owns Ctrl+C and stops the server after the agents have shut down.
@@ -541,37 +545,87 @@ async def _serve() -> None:
         def capture_signals(self):  # type: ignore[override]
             yield
 
+        async def startup(self, sockets=None):
+            await super().startup(sockets=sockets)
+            if self.started:
+                ready.set()
+
     settings, generated = serve_settings(load_settings())
     print(f"Database URL: {bootstrap.redact_url(settings.database_url_for_alembic)}")
-    runtime = build_runtime(settings)
-    server = _Server(
-        uvicorn.Config(
-            create_app(settings),
-            host=settings.api_host,
-            port=settings.api_port,
-            access_log=False,
-            log_level="warning",
-        )
-    )
-    web = asyncio.create_task(server.serve())
-    link = f"http://{settings.api_host}:{settings.api_port}/dashboard/chat"
-    if generated:
-        assert settings.api_token is not None
-        # The token sits in the URL fragment: the browser keeps it and never sends it in a request.
-        link += f"#token={settings.api_token.get_secret_value()}"
-        note = "a one-time API token for this session is in the link"
-    else:
-        note = "paste your AETHER_API_TOKEN into the page when asked"
-    print(f"AETHER is running. Open {link}", flush=True)
-    print(f"({note}; Ctrl+C stops everything)", flush=True)
+    listener = socket.socket(socket.AF_INET6 if ":" in settings.api_host else socket.AF_INET)
     try:
-        await runtime.run()
-    finally:
-        server.should_exit = True
-        try:
+        if sys.platform == "win32":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind((settings.api_host, settings.api_port))
+        listener.setblocking(False)
+    except OSError as error:
+        listener.close()
+        if error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) == 10048:
+            print(f"port {settings.api_port} is already in use", file=sys.stderr)
+        else:
+            print(f"Cannot bind port {settings.api_port}: {type(error).__name__}", file=sys.stderr)
+        raise
+    runtime = None
+    server = None
+    web = agents = waiting = None
+    try:
+        runtime = build_runtime(settings)
+        server = _Server(
+            uvicorn.Config(
+                create_app(settings, database=runtime.database, runtime=runtime),
+                host=settings.api_host,
+                port=settings.api_port,
+                access_log=False,
+                log_level="warning",
+            )
+        )
+
+        async def serve_web() -> None:
+            try:
+                await server.serve(sockets=[listener])
+            except SystemExit:
+                raise RuntimeError("HTTP server startup failed") from None
+
+        web = asyncio.create_task(serve_web())
+        waiting = asyncio.create_task(ready.wait())
+        await asyncio.wait((web, waiting), return_when=asyncio.FIRST_COMPLETED)
+        if web.done():
             await web
+            raise RuntimeError("HTTP server stopped before accepting requests")
+        page = "chat" if runtime.models.settings.llm_configured else "setup"
+        host = f"[{settings.api_host}]" if ":" in settings.api_host else settings.api_host
+        link = f"http://{host}:{settings.api_port}/dashboard/{page}"
+        if generated:
+            assert settings.api_token is not None
+            # The fragment never travels in an HTTP request.
+            link += f"#token={settings.api_token.get_secret_value()}"
+            note = "a one-time API token for this session is in the link"
+        else:
+            note = "paste your AETHER_API_TOKEN into the page when asked"
+        print(f"AETHER is running. Open {link}", flush=True)
+        print(f"({note}; Ctrl+C stops everything)", flush=True)
+        agents = asyncio.create_task(runtime.run())
+        await asyncio.wait((web, agents), return_when=asyncio.FIRST_COMPLETED)
+        if web.done():
+            runtime.engine.request_stop()
+            await web
+        await agents
+    finally:
+        if waiting is not None:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+        if server is not None:
+            server.should_exit = True
+        try:
+            if agents is not None and not agents.done():
+                agents.cancel()
+                await asyncio.gather(agents, return_exceptions=True)
+            if web is not None:
+                await web
         finally:
-            await runtime.close()
+            listener.close()
+            if runtime is not None:
+                await runtime.close()
 
 
 def _serve_command() -> int:
