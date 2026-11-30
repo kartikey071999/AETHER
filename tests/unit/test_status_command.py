@@ -9,7 +9,10 @@ import pytest
 from sqlite_schema import schema_database, sqlite_url
 
 from aether import main as cli
-from aether.status_view import ago, format_status_lines, status_report
+from aether.agents.muse.schemas import CommunicationPreferences, HandoffOptions
+from aether.agents.muse.workflow import render_message
+from aether.communication.contracts import CommunicationRequestPayload
+from aether.status_view import _first_content_line, ago, format_status_lines, status_report
 from aether.storage.models import (
     AuthorizationRequestRecord,
     InteractionRecord,
@@ -174,6 +177,28 @@ async def test_empty_database_reports_nothing_pending(tmp_path) -> None:
     assert "Nothing active or blocked right now." in text
     assert "None yet." in text
     assert "Nothing waiting for WARDEN." in text and "Nothing waiting for you." in text
+
+
+@pytest.mark.parametrize(
+    ("preferences", "expected"),
+    [
+        (CommunicationPreferences(), "Evaluated build B-12."),
+        (CommunicationPreferences(formality="formal"), "Evaluated build B-12."),
+    ],
+)
+def test_answer_first_line_skips_muse_headings(preferences, expected) -> None:
+    request = CommunicationRequestPayload(
+        what_happened="Evaluated build B-12.", verified=["12 tests passed."]
+    )
+    rendered = render_message(request, preferences, HandoffOptions())
+    assert rendered.count("## What happened")
+    assert _first_content_line(rendered) == expected
+
+
+def test_first_content_line_skips_headings_and_list_dashes() -> None:
+    assert _first_content_line("## What happened\n- Built it.\n- More") == "Built it."
+    assert _first_content_line("# Title\n\n## Next\n") == ""
+    assert _first_content_line("  plain first\nsecond") == "plain first"
 
 
 def test_ago_uses_the_coarsest_unit() -> None:

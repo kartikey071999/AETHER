@@ -56,6 +56,25 @@ def _clean(text: str | None, limit: int = _LINE_CHARS) -> str:
     return ""
 
 
+def _first_content_line(text: str | None) -> str:
+    """Like ``_clean`` but skips markdown headings and drops a leading list dash.
+
+    MUSE messages start with ``## What happened``; the first real line is the item below it.
+    """
+    lines = (text or "").splitlines()
+    # Skip any fact-free opening line MUSE adds before the first section.
+    start = next((i for i, line in enumerate(lines) if line.strip() == "## What happened"), 0)
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if stripped.startswith("- "):
+            stripped = stripped[2:].strip()
+        if stripped:
+            return _clean(stripped)
+    return ""
+
+
 def _title(text: str | None) -> str:
     return _clean(text, 100) or "(untitled)"
 
@@ -127,7 +146,7 @@ async def _answers(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
     return [
         {
             "title": _title(title) if title else "(no objective)",
-            "first_line": _clean(interaction.summary),
+            "first_line": _first_content_line(interaction.summary),
             "at": _aware(interaction.occurred_at),
         }
         for interaction, title in rows
