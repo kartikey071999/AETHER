@@ -72,6 +72,7 @@ async def escalate_objective(
     task_id: UUID | None = None,
     block: bool = True,
     decision: str | None = None,
+    episode: str | None = None,
 ) -> bool:
     """Stop work on an objective that cannot proceed unaided and tell the user once.
 
@@ -80,6 +81,7 @@ async def escalate_objective(
     (objective, kind) per ``limits.escalation_window_hours``; later triggers in the window are
     recorded as ``escalation_aggregated`` against the open escalation. Finished objectives are
     never escalated. With ``block=False`` the user is told but the objective stays active.
+    An explicit ``episode`` limits the window dedupe to that episode.
     True when a new escalation (and user update) was issued.
     """
     current = await env.store.get_objective(objective.id) or objective
@@ -105,15 +107,23 @@ async def escalate_objective(
         return False
     prefix = f"orchestr:escalated:{objective.id}:{kind}:"
     previous = await env.store.keyed_decisions(prefix)
+    matching = (
+        previous
+        if episode is None
+        else [view for view in previous if view.evidence[3:] == (episode,)]
+    )
     now = env.now()
-    open_escalation = _open_escalation(previous, now, env.limits.escalation_window_hours)
+    open_escalation = _open_escalation(matching, now, env.limits.escalation_window_hours)
     if open_escalation is None:
         open_key = f"{prefix}{len(previous)}"
+        evidence = [kind, now.isoformat(), key]
+        if episode is not None:
+            evidence.append(episode)
         if await env.store.record_decision(
             "escalated",
             reason[:300],
             key=open_key,
-            evidence=[kind, now.isoformat(), key],
+            evidence=evidence,
             objective_id=objective.id,
             task_id=task_id,
         ):
