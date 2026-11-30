@@ -36,7 +36,13 @@ AGENT_DEFINITIONS: tuple[AgentDefinition, ...] = (
     AgentDefinition(
         AgentId.LEDGER,
         "Maintains operational records, tracks requirements, and independently verifies outcomes.",
-        ("records.read", "records.summarize", "verification.run", "verification.report"),
+        (
+            "records.read",
+            "records.summarize",
+            "verification.run",
+            "verification.author",
+            "verification.report",
+        ),
     ),
     AgentDefinition(
         AgentId.WARDEN,

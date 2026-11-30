@@ -21,11 +21,9 @@ from aether.security import (
     ApprovalService,
     DecisionOutcome,
     Operation,
-    OperationKind,
     PermissionService,
     SecurityPolicy,
 )
-from aether.security.policy import default_agent_permissions
 from aether.storage.database import Database
 from aether.storage.models import CapabilityStatus, MessageRecord, RequirementStatus
 from aether.storage.repositories import (
@@ -71,25 +69,15 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def ledger_can_write() -> bool:
-    """LEDGER's ``file_write`` grant for its own example checks (not in the default policy yet)."""
-    return True
-
-
-@pytest.fixture
-def policy(tmp_path: Path, workspace: Path, ledger_can_write: bool) -> SecurityPolicy:
+def policy(tmp_path: Path, workspace: Path) -> SecurityPolicy:
     for name in ("artifacts", "data"):
         (tmp_path / name).mkdir()
-    permissions = dict(default_agent_permissions())
-    if ledger_can_write:
-        permissions[AgentId.LEDGER] = permissions[AgentId.LEDGER] | {OperationKind.FILE_WRITE}
     return SecurityPolicy(
         workspace_dir=workspace,
         artifact_dir=tmp_path / "artifacts",
         data_dir=tmp_path / "data",
         allowed_executables=[sys.executable],
         allowed_hosts=["api.example.com"],
-        agent_permissions=permissions,
         max_approval_ttl=timedelta(hours=1),
         authorization_ttl=timedelta(minutes=5),
         subprocess_timeout_seconds=120,

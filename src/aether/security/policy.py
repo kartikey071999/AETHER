@@ -5,7 +5,7 @@ import re
 import shutil
 from collections.abc import Iterable, Mapping
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import urlsplit
@@ -38,6 +38,8 @@ ACTION_OPERATION_KINDS: Mapping[str, frozenset[OperationKind]] = MappingProxyTyp
             }
         ),
         "verification.run": frozenset({_K.SUBPROCESS, _K.FILE_READ}),
+        # Only LEDGER's own example-check modules: see ``ledger_check_violation``.
+        "verification.author": frozenset({_K.FILE_WRITE}),
         "records.read": frozenset({_K.FILE_READ}),
         # LEDGER's light-tier record summaries; verification verdicts stay deterministic.
         "records.summarize": frozenset({_K.LLM_CALL}),
@@ -61,6 +63,12 @@ OUTBOX_MAX_BYTES = 256 * 1024
 OUTBOX_FILENAME = re.compile(
     r"^\d{8}T\d{6}Z-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.md$"
 )
+
+LEDGER_CHECKS_ACTION = "verification.author"
+# Must match ``aether.agents.ledger.examples`` (kept separate: the policy imports no agent code).
+LEDGER_CHECKS_DIRNAME = "_ledger_checks"
+LEDGER_CHECKS_MAX_BYTES = 256 * 1024
+LEDGER_CHECKS_FILENAME = re.compile(r"^test_ledger_[0-9a-f]{12}\.py$")
 
 # Kinds that can never run without both a WARDEN approval and explicit user authorization.
 ALWAYS_REVIEWED_KINDS = frozenset({_K.CONFIG_CHANGE, _K.CREDENTIAL_ACCESS})
@@ -115,6 +123,27 @@ def outbox_only_writers() -> frozenset[AgentId]:
         if definition.agent_id not in outbox_writers():
             continue
         others = [a for a in definition.allowed_actions if a != OUTBOX_DELIVERY_ACTION]
+        if not any(_K.FILE_WRITE in ACTION_OPERATION_KINDS.get(a, frozenset()) for a in others):
+            scoped.add(definition.agent_id)
+    return frozenset(scoped)
+
+
+def ledger_check_writers() -> frozenset[AgentId]:
+    """Agents declared with the narrow example-check authoring action (LEDGER)."""
+    return frozenset(
+        definition.agent_id
+        for definition in AGENT_DEFINITIONS
+        if LEDGER_CHECKS_ACTION in definition.allowed_actions
+    )
+
+
+def ledger_check_only_writers() -> frozenset[AgentId]:
+    """Check authors whose only source of ``file_write`` is that authoring action."""
+    scoped = set()
+    for definition in AGENT_DEFINITIONS:
+        if definition.agent_id not in ledger_check_writers():
+            continue
+        others = [a for a in definition.allowed_actions if a != LEDGER_CHECKS_ACTION]
         if not any(_K.FILE_WRITE in ACTION_OPERATION_KINDS.get(a, frozenset()) for a in others):
             scoped.add(definition.agent_id)
     return frozenset(scoped)
@@ -459,6 +488,59 @@ class SecurityPolicy:
             return "outbox message size is outside the allowed range"
         return None
 
+    def ledger_check_violation(self, operation: Operation) -> str | None:
+        """Why ``operation`` is not a write of one LEDGER example-check module, else ``None``.
+
+        The only accepted shape is ``[<task workspace>/]_ledger_checks/test_ledger_<12 hex>.py``
+        relative to the workspace root, written whole (never appended), at most 256 KiB.
+        """
+        if operation.kind is not OperationKind.FILE_WRITE:
+            return "ledger check authoring must be a file write"
+        if operation.requested_by not in ledger_check_writers():
+            return f"{operation.requested_by.value} may not author ledger checks"
+        target = operation.target
+        windows = PureWindowsPath(target)
+        if "\x00" in target or windows.drive or windows.root or target.startswith(("/", "\\")):
+            return "ledger check path must be relative to the workspace"
+        parts = target.replace("\\", "/").split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            return "ledger check path must not contain traversal or empty segments"
+        folded = [part.casefold() for part in parts[:-1]]
+        if (
+            len(parts) < 2
+            or parts[-2] != LEDGER_CHECKS_DIRNAME
+            or folded.count(LEDGER_CHECKS_DIRNAME) != 1
+        ):
+            return f"ledger checks must be written directly in a {LEDGER_CHECKS_DIRNAME} directory"
+        if not LEDGER_CHECKS_FILENAME.match(parts[-1]):
+            return "ledger check file name must match test_ledger_<12 hex>.py"
+        resolved = self.confine_path(target)
+        if resolved is None or not resolved.is_relative_to(self.workspace_dir):
+            return "ledger checks must stay inside the workspace"
+        if _normcase(self.workspace_dir.joinpath(*parts)) != _normcase(resolved):
+            return "ledger check path must not pass through links"
+        arguments = operation.arguments
+        content = arguments.get("content")
+        if set(arguments) != {"content", "append"} or not isinstance(content, str):
+            return "ledger check write arguments are malformed"
+        if arguments["append"] is not False:
+            return "ledger checks are written whole, never appended"
+        if not 0 < len(content.encode("utf-8")) <= LEDGER_CHECKS_MAX_BYTES:
+            return "ledger check size is outside the allowed range"
+        return None
+
+    def _ledger_checks_write_violation(self, operation: Operation) -> str | None:
+        """LEDGER writes only its check modules; nobody else writes into their directories."""
+        if operation.requested_by in ledger_check_only_writers():
+            return self.ledger_check_violation(operation)
+        segments = operation.target.replace("\\", "/").split("/")
+        resolved = self.confine_path(operation.target)
+        if resolved is not None and resolved.is_relative_to(self.workspace_dir):
+            segments += list(resolved.relative_to(self.workspace_dir).parts)
+        if any(part.casefold() == LEDGER_CHECKS_DIRNAME for part in segments):
+            return f"only LEDGER may write into {LEDGER_CHECKS_DIRNAME} directories"
+        return None
+
     def static_violation(
         self, operation: Operation, *, granted_web_hosts: frozenset[str] = frozenset()
     ) -> str | None:
@@ -475,6 +557,10 @@ class SecurityPolicy:
             operation.requested_by in outbox_only_writers()
         ):
             return "agent may only write through outbox delivery"
+        elif operation.kind is OperationKind.FILE_WRITE:
+            violation = self._ledger_checks_write_violation(operation)
+            if violation is not None:
+                return violation
         if operation.cwd is not None and self.confine_path(operation.cwd) is None:
             return "working directory is outside the allowed filesystem roots"
         hosts = set(operation.hosts)

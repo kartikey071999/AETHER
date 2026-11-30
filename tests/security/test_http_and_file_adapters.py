@@ -108,7 +108,11 @@ async def test_file_absolute_path_outside_roots_is_blocked(registry, tmp_path) -
 
 
 async def test_agents_without_file_write_permission_are_blocked(registry) -> None:
-    for agent in (AgentId.MUSE, AgentId.ROGUE, AgentId.LEDGER, AgentId.WARDEN):
+    for agent in (AgentId.MUSE, AgentId.ROGUE, AgentId.WARDEN):
         with pytest.raises(OperationBlocked) as raised:
             await registry.invoke(agent, "write_file", {"path": "a.txt", "content": "x"})
         assert raised.value.reason is BlockReason.AGENT_NOT_PERMITTED
+    # LEDGER may only author its example checks (tests/security/test_ledger_check_writes.py).
+    with pytest.raises(OperationBlocked) as raised:
+        await registry.invoke(AgentId.LEDGER, "write_file", {"path": "a.txt", "content": "x"})
+    assert raised.value.reason is BlockReason.POLICY_VIOLATION
