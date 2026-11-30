@@ -148,6 +148,69 @@
     }
   }
 
+  const ACTIONS = {
+    resume: { done: "Resuming. ORCHESTR is re-planning…" },
+    cancel: { done: "Cancelling…", confirm: "Cancel this request? Running work will be stopped." },
+  };
+
+  async function control(button) {
+    const action = ACTIONS[button.dataset.action];
+    const objective = button.dataset.objective;
+    if (!action || !objective) {
+      return;
+    }
+    if (action.confirm && !window.confirm(action.confirm)) {
+      return;
+    }
+    if (!token()) {
+      status.textContent = "Enter the API token to continue.";
+      showTokenField(true);
+      return;
+    }
+    const buttons = button.closest(".obj-controls").querySelectorAll("button");
+    buttons.forEach((item) => (item.disabled = true));
+    status.textContent = "Sending…";
+    try {
+      const response = await fetch(
+        `/chat/objectives/${encodeURIComponent(objective)}/${encodeURIComponent(button.dataset.action)}`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token()}` },
+          body: "{}",
+        },
+      );
+      if (response.status === 401) {
+        status.textContent = "The API token was rejected.";
+        sessionStorage.removeItem(TOKEN_KEY);
+        showTokenField(true);
+      } else if (response.status === 503) {
+        status.textContent = "Disabled: start AETHER with an API token (aether serve).";
+      } else if (response.status === 409) {
+        status.textContent = "This request has changed state; refreshing.";
+        await refreshLog();
+      } else if (!response.ok) {
+        status.textContent = "AETHER refused the request.";
+      } else {
+        showTokenField(false);
+        status.textContent = action.done;
+        await refreshLog();
+      }
+    } catch (error) {
+      status.textContent = "AETHER is unreachable.";
+    } finally {
+      // The log may have been swapped; only re-enable buttons that are still on the page.
+      buttons.forEach((item) => (item.disabled = false));
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("button.obj-action") : null;
+    if (button) {
+      control(button);
+    }
+  });
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     submit();
