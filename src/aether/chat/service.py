@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aether.chat.intake import is_status_question, parse_message
 from aether.communication.bus import MessageBus
-from aether.communication.contracts import ObjectiveCreatePayload, build_message
+from aether.communication.contracts import (
+    ObjectiveCreatePayload,
+    ObjectiveState,
+    ObjectiveUpdatePayload,
+    build_message,
+)
 from aether.communication.messages import AgentId
 from aether.storage.models import (
     ChatMessageRecord,
@@ -44,6 +49,21 @@ _TIMELINE_PREFIXES = (
     "implementation.",
 )
 _HIDDEN = frozenset({"task.control_requested", "task.control_resolved"})
+# action -> (status asked of ORCHESTR, statuses it is allowed from, thread note, default reason)
+OBJECTIVE_ACTIONS = {
+    "cancel": (
+        ObjectiveState.CANCELLED,
+        frozenset({"active", "blocked", "paused"}),
+        "Cancelling this request.",
+        "Cancelled by the user from the Build chat",
+    ),
+    "resume": (
+        ObjectiveState.ACTIVE,
+        frozenset({"blocked", "paused"}),
+        "Resuming this request.",
+        "Resumed by the user from the Build chat",
+    ),
+}
 
 
 class ChatService:
@@ -145,6 +165,60 @@ class ChatService:
             "answer": reply,
         }
 
+    async def control(
+        self, objective_id: UUID, action: str, reason: str | None = None
+    ) -> dict[str, Any]:
+        """Cancel or resume a chat-created objective by asking ORCHESTR, like any status change.
+
+        ``LookupError`` when no chat turn created the objective; ``ValueError`` when its
+        current status does not allow the action.
+        """
+        wanted, allowed, notice, default_reason = OBJECTIVE_ACTIONS[action]
+        async with self.sessions() as session:
+            objective = await session.get(ObjectiveRecord, objective_id)
+            if objective is None:
+                raise LookupError("unknown objective")
+            created = await session.scalar(
+                select(EventRecord.correlation_id)
+                .where(
+                    EventRecord.event_type == "objective.created",
+                    EventRecord.objective_id == objective_id,
+                )
+                .limit(1)
+            )
+            origin = (
+                await session.scalar(
+                    select(ChatMessageRecord)
+                    .where(ChatMessageRecord.correlation_id == created)
+                    .limit(1)
+                )
+                if created is not None
+                else None
+            )
+            if origin is None:
+                raise LookupError("not a chat objective")
+            if objective.status not in allowed:
+                raise ValueError(f"cannot {action} an objective that is {objective.status}")
+            thread_id = origin.thread_id
+        payload = ObjectiveUpdatePayload(
+            objective_id=objective_id, status=wanted, reason=reason or default_reason
+        )
+        message = build_message(
+            AgentId.MUSE,
+            AgentId.ORCHESTR,
+            payload,
+            objective_id=objective_id,
+            correlation_id=created,
+        )
+        await self.bus.publish(message)
+        async with self.sessions() as session, session.begin():
+            session.add(
+                ChatMessageRecord(
+                    thread_id=thread_id, role="aether", text=notice, created_at=self.clock()
+                )
+            )
+        return {"objective_id": objective_id, "action": action, "status": "queued"}
+
     async def threads(self, limit: int = 30) -> list[dict[str, Any]]:
         async with self.sessions() as session:
             rows = await session.scalars(
@@ -218,10 +292,24 @@ class ChatService:
             .limit(1)
         )
         view["status"] = objective.status
+        status_reason = None
+        if objective.status in ("blocked", "paused"):
+            changed = await session.scalar(
+                select(EventRecord)
+                .where(
+                    EventRecord.objective_id == objective.id,
+                    EventRecord.event_type == "objective.status_changed",
+                )
+                .order_by(EventRecord.created_at.desc(), EventRecord.id.desc())
+                .limit(1)
+            )
+            reason = (changed.payload or {}).get("reason") if changed is not None else None
+            status_reason = str(reason)[:300] if reason else None
         view["objective"] = {
             "id": objective.id,
             "title": objective.title,
             "status": objective.status,
+            "status_reason": status_reason,
             "completion_criteria": list(objective.completion_criteria or []),
             "reference_urls": list(objective.reference_urls or []),
             "created_at": objective.created_at,

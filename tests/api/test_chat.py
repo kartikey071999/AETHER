@@ -1,7 +1,7 @@
 """Chat API: a message is queued as a user objective; the thread shows the agents' work."""
 
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
@@ -179,3 +179,151 @@ def test_status_questions_are_told_apart_from_requests() -> None:
     assert not is_status_question("Build a status page")
     assert not is_status_question("Add a progress bar to the uploader")
     assert not is_status_question("what is the status of https://example.org/page")
+
+
+NO_APPROACH = "research found no adoptable approach"
+
+
+async def set_status(client, objective_id: UUID, status: str, reason: str = "test") -> None:
+    sessions = client.app.state.services.database.sessions
+    await ObjectiveRepository(sessions).set_status(
+        objective_id, status, actor="ORCHESTR", reason=reason
+    )
+
+
+def chat_objective(client, admin_headers, status: str = "blocked", reason: str = NO_APPROACH):
+    queued = client.post("/chat/messages", headers=admin_headers, json={"text": TEXT}).json()
+    objective = client.portal.call(develop, client, UUID(queued["correlation_id"]))
+    client.portal.call(set_status, client, objective, status, reason)
+    return queued["thread_id"], objective
+
+
+def update_messages(client) -> list:
+    bus = client.app.state.services.bus
+    records = client.portal.call(published, client)
+    messages = [bus._to_message(record, record.status) for record in records]
+    return [m for m in messages if m.message_type.value == "objective.update"]
+
+
+def test_controls_require_the_admin_token(client, admin_headers) -> None:
+    _, objective = chat_objective(client, admin_headers)
+    for action in ("cancel", "resume"):
+        assert client.post(f"/chat/objectives/{objective}/{action}").status_code == 401
+    assert update_messages(client) == []
+
+
+def test_resume_and_cancel_publish_muse_to_orchestr_and_note_the_thread(
+    client, admin_headers
+) -> None:
+    from aether.communication.contracts import validate_message
+
+    thread, objective = chat_objective(client, admin_headers)
+    response = client.post(f"/chat/objectives/{objective}/resume", headers=admin_headers)
+    assert response.status_code == 202
+    assert response.json() == {
+        "objective_id": str(objective),
+        "action": "resume",
+        "status": "queued",
+    }
+    client.portal.call(set_status, client, objective, "active")
+    response = client.post(
+        f"/chat/objectives/{objective}/cancel",
+        headers=admin_headers,
+        json={"reason": "  not needed any more "},
+    )
+    assert response.status_code == 202 and response.json()["action"] == "cancel"
+
+    by_status = {m.payload["status"]: m for m in update_messages(client)}
+    resume, cancel = by_status["active"], by_status["cancelled"]
+    for message, status in ((resume, "active"), (cancel, "cancelled")):
+        validate_message(message)
+        assert (message.source_agent.value, message.target_agent.value) == ("MUSE", "ORCHESTR")
+        assert message.payload["objective_id"] == str(objective)
+        assert message.payload["status"] == status
+    assert cancel.payload["reason"] == "not needed any more"
+
+    turns = client.get(f"/chat/threads/{thread}").json()["turns"]
+    notes = [turn["text"] for turn in turns if turn["role"] == "aether"]
+    assert notes == ["Resuming this request.", "Cancelling this request."]
+
+
+def test_invalid_transitions_unknown_and_non_chat_objectives(client, admin_headers) -> None:
+    _, active = chat_objective(client, admin_headers, status="active")
+    assert (
+        client.post(f"/chat/objectives/{active}/resume", headers=admin_headers).status_code == 409
+    )
+    _, done = chat_objective(client, admin_headers, status="completed")
+    for action in ("cancel", "resume"):
+        assert (
+            client.post(f"/chat/objectives/{done}/{action}", headers=admin_headers).status_code
+            == 409
+        )
+    assert update_messages(client) == []
+
+    unknown = "00000000-0000-0000-0000-000000000000"
+    assert (
+        client.post(f"/chat/objectives/{unknown}/cancel", headers=admin_headers).status_code == 404
+    )
+
+    async def api_objective() -> UUID:
+        sessions = client.app.state.services.database.sessions
+        return await ObjectiveRepository(sessions).create(
+            title="Made through the objectives API", created_by="MUSE", correlation_id=uuid4()
+        )
+
+    other = client.portal.call(api_objective)
+    response = client.post(f"/chat/objectives/{other}/cancel", headers=admin_headers)
+    assert response.status_code == 404 and str(other) not in response.text
+
+
+def test_reason_is_bounded_and_never_echoed(client, admin_headers) -> None:
+    _, objective = chat_objective(client, admin_headers)
+    secret = "s3cret-" + "x" * 600
+    response = client.post(
+        f"/chat/objectives/{objective}/cancel", headers=admin_headers, json={"reason": secret}
+    )
+    assert response.status_code == 422 and "s3cret" not in response.text
+    assert update_messages(client) == []
+
+
+def test_buttons_appear_only_on_blocked_or_paused_cards_and_are_escaped(
+    client, admin_headers
+) -> None:
+    from aether.api.dashboard.chat_render import RESUME_NOTE
+
+    for status, expected in (("blocked", True), ("paused", True), ("active", False)):
+        thread, objective = chat_objective(client, admin_headers, status=status)
+        html = client.get("/dashboard/chat/log", params={"thread": thread}).text
+        assert (f'data-objective="{objective}"' in html) is expected
+        assert ('data-action="resume"' in html) is expected
+        assert ('data-action="cancel"' in html) is expected
+    # The no-research-source hint follows the blocked reason, not the status alone.
+    thread, _ = chat_objective(client, admin_headers, status="blocked", reason=NO_APPROACH)
+    html = client.get("/dashboard/chat/log", params={"thread": thread}).text
+    assert "send the request again with a documentation link" in html
+    assert "fresh 10-minute wait" in html and RESUME_NOTE.split(";")[0] in html
+    thread, _ = chat_objective(client, admin_headers, status="blocked", reason="<b>other</b>")
+    html = client.get("/dashboard/chat/log", params={"thread": thread}).text
+    assert 'data-action="resume"' in html and "documentation link" not in html
+
+
+def test_controls_markup_escapes_hostile_values() -> None:
+    from datetime import UTC, datetime
+
+    from aether.api.dashboard.chat_render import chat_log
+
+    turn = {
+        "id": 1,
+        "role": "user",
+        "text": "x",
+        "status": "blocked",
+        "created_at": datetime.now(UTC),
+        "objective": {
+            "id": '"><script>alert(1)</script>',
+            "title": "t",
+            "status": "blocked",
+            "status_reason": "<i>no adoptable approach</i>",
+        },
+    }
+    html = chat_log({"thread_id": "t", "turns": [turn]}, datetime.now(UTC))
+    assert "<script>alert" not in html and "&lt;script&gt;" in html

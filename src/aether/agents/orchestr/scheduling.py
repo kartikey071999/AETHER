@@ -129,17 +129,28 @@ async def _escalate_requirement_waits(
 ) -> None:
     """A FORGE task held for a requirement escalates once it waited ``requirement_wait_minutes``.
 
-    Each wait round starts when the task is first seen held and ends with one escalation
-    trigger; the escalation itself is deduplicated per (objective, kind) window.
+    Each activation of the objective starts a new episode. Each held task gets a fresh wait
+    and one escalation trigger; the objective's escalation window applies only in that episode.
     """
     if not held:
         return
     now = env.now()
     timeout = timedelta(minutes=env.limits.requirement_wait_minutes)
+    episodes: dict[UUID, str] = {}
+    for objective_id in {task.objective_id for task in held}:
+        changes = await env.store.objective_events(objective_id, "objective.status_changed")
+        activations = sum(
+            1
+            for _, _, change in changes
+            if change.get("to_status") == "active" and change.get("from_status") != "active"
+        )
+        episodes[objective_id] = f"activation:{activations}"
     for task in held:
-        trigger = f"requirement-wait:{task.id}:"
-        rounds = len(await env.store.keyed_decisions(f"orchestr:escalation-trigger:{trigger}"))
-        marker = f"orchestr:requirement-wait:{task.id}:{rounds}"
+        episode = episodes[task.objective_id]
+        trigger = f"requirement-wait:{task.id}:{episode}"
+        if await env.store.get_decision(f"orchestr:escalation-trigger:{trigger}") is not None:
+            continue
+        marker = f"orchestr:{trigger}"
         started = await env.store.get_decision(marker)
         if started is None:
             await env.store.record_decision(
@@ -160,11 +171,12 @@ async def _escalate_requirement_waits(
         await escalate_objective(
             env,
             objectives[task.objective_id],
-            key=f"{trigger}{rounds}",
+            key=trigger,
             reason=f"task '{task.title[:120]}' waited {env.limits.requirement_wait_minutes:g} "
             "minutes for an approved requirement; research found no adoptable approach",
             kind=REQUIREMENT,
             task_id=task.id,
+            episode=episode,
         )
 
 
