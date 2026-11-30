@@ -105,12 +105,14 @@ _BUILD = re.compile(
 # the message ("Update the parser ..."), not when they are asked about ("any update?").
 _IMPERATIVE = re.compile(
     r"^\s*(?:(?:please|pls|can you|could you)\s+)?(?:"
-    r"(?:finish|change|improve|extend|convert|parse|handle)\b"
-    r"|update\b(?!\s*(?:on\b|[?.!]*$)))",
+    r"(?:finish|change|improve|extend|convert|parse|handle|rename|remove|delete|refactor)\b"
+    r"|update\b(?!\s*(?:me\b|us\b|on\b|[?.!]*$)))",
     re.IGNORECASE,
 )
+_STATUS_WORD = re.compile(r"(status|update|progress|eta)[?.!]*", re.IGNORECASE)
 _PROGRESS_PHRASE = re.compile(
-    r"\b(any (?:update|news|progress)|status|what(?:'s| is) the (?:update|progress)|"
+    r"\b(any (?:update|news|progress)|update (?:me|us)|status|"
+    r"what(?:'s| is) the (?:update|progress)|"
     r"is it (?:done|finished|ready)|done yet|still working|how(?:'s| is) it going|"
     r"what(?:'s| is) happening|eta)\b",
     re.IGNORECASE,
@@ -122,6 +124,8 @@ def is_status_question(text: str) -> bool:
     text = text.strip()
     if len(text) > 240 or extract_urls(text) or any(map(_BULLET.match, text.splitlines())):
         return False
+    if _STATUS_WORD.fullmatch(text):
+        return True
     if _BUILD.search(text) or _IMPERATIVE.match(text):
         return False
     return bool(_STATUS.search(text)) and (

@@ -66,6 +66,14 @@ def test_empty_or_oversized_messages_are_refused(text: str) -> None:
         "r u still working on it, what is the update ?",
         "how is it going?",
         "Update on the objective?",
+        "Can you update me?",
+        "Update me on progress?",
+        "Please update me when it is done",
+        "update",
+        "progress",
+        "status",
+        "eta",
+        "ETA?",
     ],
 )
 def test_progress_questions_are_status_questions(text: str) -> None:
@@ -85,6 +93,16 @@ def test_progress_questions_are_status_questions(text: str) -> None:
         "Build a status page",
         "How do I add tests?",
         "The update is slow",
+        "Rename the status column to state",
+        "Remove the ETA field",
+        "Delete the progress table",
+        "Refactor the status handler",
+        "Add a status endpoint",
+        "Fix the update button",
+        "Create a progress page",
+        "Write the ETA calculator",
+        "Make the status badge bigger",
+        "Implement update notifications",
     ],
 )
 def test_requests_are_not_status_questions(text: str) -> None:
