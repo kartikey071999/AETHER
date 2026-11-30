@@ -37,11 +37,11 @@ from aether.communication.contracts import (
     validate_message,
 )
 from aether.communication.messages import AgentId, AgentMessage, MessageType
-from aether.models.base import ProviderError
-from aether.models.contracts import CompletionMessage, CompletionRequest, ModelTier
-from aether.models.facade import ModelCallContext, ModelUnavailable
+from aether.models.contracts import ModelTier
 from aether.security import DecisionOutcome
 from aether.security.untrusted import UntrustedContent
+from aether.skills.base import SkillContext, SkillError, execute_skill
+from aether.skills.builtin import STRUCTURED_MAX_TIMEOUT_SECONDS, Structured, StructuredOutput
 from aether.storage.models import (
     MessageRecord,
     ObjectiveRecord,
@@ -51,6 +51,10 @@ from aether.storage.models import (
 )
 from aether.storage.repositories import TaskRepository
 from aether.storage.repositories.security import SecurityDecisionRepository
+
+# Used when the context has no skills facade (e.g. agents built outside the engine).
+_STRUCTURED = Structured()
+_UNPARSEABLE = frozenset({"JSONDecodeError", "not_an_object"})
 
 
 class ScoutAgent(BaseAgent):
@@ -432,25 +436,45 @@ class ScoutAgent(BaseAgent):
             ctx,
         ):
             return None
+        inputs = {
+            "instructions": instructions,
+            "data": data,
+            "json_schema": schema.model_json_schema(),
+            "tier": ModelTier.LIGHT,
+            "max_tokens": 2048,
+            "max_tokens_cap": 8192,
+            # Provider retries/fall-through can take long; allow up to the provider ceiling.
+            "timeout_seconds": STRUCTURED_MAX_TIMEOUT_SECONDS,
+        }
+        # The skill stamps ModelCallContext(task_id, objective_id) on the call from this context.
+        skill_ctx = SkillContext(
+            agent_id=self.agent_id,
+            agent_ctx=ctx,
+            objective_id=work.request.objective_id,
+            task_id=work.request.task_id,
+            correlation_id=work.correlation_id,
+        )
         try:
-            response = await ctx.models.complete(
-                CompletionRequest(
-                    tier=ModelTier.LIGHT,
-                    response_format="json_schema",
-                    json_schema=schema.model_json_schema(),
-                    max_tokens=2048,
-                    max_tokens_cap=8192,
-                    messages=(
-                        CompletionMessage(role="system", content=instructions),
-                        CompletionMessage(role="user", content=data),
-                    ),
-                ),
-                ModelCallContext(
-                    task_id=work.request.task_id, objective_id=work.request.objective_id
-                ),
-            )
-            return schema.model_validate_json(response.text)
-        except (ModelUnavailable, ProviderError, ValidationError, TimeoutError) as error:
+            if ctx.skills is not None:
+                output = await ctx.skills.run(Structured.name, inputs, skill_ctx)
+            else:
+                output, _ = await execute_skill(_STRUCTURED, inputs, skill_ctx)
+        except (SkillError, TimeoutError) as error:
+            timed_out = isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError)
+            reason = "TimeoutError" if timed_out else "SkillError"
+            ctx.logger.warning("research.model_fallback", extra={"reason": reason})
+            return None
+        assert isinstance(output, StructuredOutput)
+        if output.value is None:
+            # Unparseable model text used to surface as a schema ValidationError; keep that reason.
+            reason = output.reason or "unknown"
+            if reason in _UNPARSEABLE:
+                reason = "ValidationError"
+            ctx.logger.warning("research.model_fallback", extra={"reason": reason})
+            return None
+        try:
+            return schema.model_validate(output.value)
+        except ValidationError as error:
             ctx.logger.warning("research.model_fallback", extra={"reason": type(error).__name__})
             return None
 
