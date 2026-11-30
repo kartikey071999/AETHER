@@ -23,6 +23,8 @@
     retry: "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5",
   };
   const NOSORT = new Set(["providers"]);
+  const USER_CRITERIA_PREFIX = "User-specified:";
+  const CHECK_ROLES = { forge: "FORGE's tests", ledger: "LEDGER's own checks" };
   const WAITING = ["waiting_for_approval", "waiting_for_verification"];
 
   const body = document.body;
@@ -475,6 +477,13 @@
         `${text(run.suite)}: `,
         badge(run.verdict || run.status),
         ` ${run.passed} passed, ${run.failed} failed, ${run.errors} errors`,
+        (run.checks || []).map((check) => [
+          h("br"),
+          h("span", { class: "muted" }, `${CHECK_ROLES[check.role] || check.role}:`),
+          " ",
+          badge(check.verdict),
+          ` ${check.passed} passed, ${check.failed} failed, ${check.errors} errors`,
+        ]),
       ]);
       return [text(row.name), badge(row.lifecycle_status), badge(row.verification_status), evidence.length ? evidence : DASH];
     });
@@ -515,7 +524,10 @@
         table(
           ["Requirement", "Type", "Status", ["Priority", "num"], "Acceptance criteria"],
           d.requirements.map((row) => [
-            text(row.title),
+            [
+              text(row.title),
+              String(row.title).startsWith(USER_CRITERIA_PREFIX) ? [" ", badge("from your criteria")] : null,
+            ],
             text(row.requirement_type),
             badge(row.status),
             text(row.priority),

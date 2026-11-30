@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import Select, func, select
 
+from aether.agents.ledger.examples import CHECKS_DIR
 from aether.api.queries import READ_COLLECTIONS
 from aether.api.services import ApiServices
 from aether.storage.models import (
@@ -19,6 +20,7 @@ from aether.storage.models import (
     TaskDependencyRecord,
     TaskRecord,
     TaskStatus,
+    TestResultRecord,
     TestRunRecord,
 )
 
@@ -57,6 +59,54 @@ async def overview(api: ApiServices) -> dict[str, Any]:
 
 async def objectives(api: ApiServices) -> dict[str, Any]:
     return api.sanitize(await api.repository.objectives(limit=WIDE_LIMIT, offset=0))
+
+
+async def _check_roles(api: ApiServices, run_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Per-run results split into FORGE's tests and LEDGER's own checks.
+
+    LEDGER records its isolated run in the same test run as FORGE's suite; only the case names
+    tell them apart (LEDGER's live under its checks directory). Runs without any LEDGER case are
+    left out so they keep showing as a single suite.
+    """
+    if not run_ids:
+        return {}
+    own = TestResultRecord.name.startswith(f"{CHECKS_DIR}/", autoescape=True)
+    async with api.repository.sessions() as session:
+        rows = await session.execute(
+            select(TestResultRecord.test_run_id, own, TestResultRecord.outcome, func.count())
+            .where(TestResultRecord.test_run_id.in_([UUID(run_id) for run_id in run_ids]))
+            .group_by(TestResultRecord.test_run_id, own, TestResultRecord.outcome)
+        )
+        grouped = list(rows)
+    tally: dict[str, dict[str, dict[str, int]]] = {}
+    for run_id, is_own, outcome, total in grouped:
+        role = "ledger" if is_own else "forge"
+        counts = tally.setdefault(str(run_id), {"forge": {}, "ledger": {}})[role]
+        counts[outcome] = counts.get(outcome, 0) + total
+    roles: dict[str, list[dict[str, Any]]] = {}
+    for run_id, by_role in tally.items():
+        if not by_role["ledger"]:
+            continue
+        roles[run_id] = []
+        for role in ("forge", "ledger"):
+            counts = by_role[role]
+            failed = counts.get("failed", 0)
+            errors = counts.get("error", 0)
+            passed = counts.get("passed", 0)
+            roles[run_id].append(
+                {
+                    "role": role,
+                    "passed": passed,
+                    "failed": failed,
+                    "errors": errors,
+                    "verdict": "failed"
+                    if failed or errors
+                    else "passed"
+                    if passed
+                    else "no results",
+                }
+            )
+    return roles
 
 
 async def objective_detail(api: ApiServices, objective_id: UUID) -> dict[str, Any]:
@@ -98,7 +148,11 @@ async def objective_detail(api: ApiServices, objective_id: UUID) -> dict[str, An
     )
     for capability in capabilities:
         runs = await api.repository.tests(limit=10, offset=0, capability_id=UUID(capability["id"]))
-        capability["verification_evidence"] = api.sanitize(runs)["items"]
+        evidence = api.sanitize(runs)["items"]
+        roles = await _check_roles(api, [run["id"] for run in evidence])
+        for run in evidence:
+            run["checks"] = roles.get(run["id"], [])
+        capability["verification_evidence"] = evidence
     decisions = (
         await _items(
             api,

@@ -554,6 +554,35 @@ def _dag(tasks: list[dict[str, Any]], dependencies: list[dict[str, Any]]) -> str
     return f'<div id="task-graph" class="graph-host"></div><ul class="dag">{body}</ul>'
 
 
+USER_CRITERIA_PREFIX = "User-specified:"
+CHECK_ROLES = {"forge": "FORGE's tests", "ledger": "LEDGER's own checks"}
+
+
+def _criteria_badge(title: Any) -> str:
+    """Marks a requirement SCOUT built from the user's own criteria."""
+    if not str(title).startswith(USER_CRITERIA_PREFIX):
+        return ""
+    return f" {badge('from your criteria')}"
+
+
+def _counts(item: dict[str, Any]) -> str:
+    return (
+        f"{esc(item['passed'])} passed, {esc(item['failed'])} failed, {esc(item['errors'])} errors"
+    )
+
+
+def _run_evidence(run: dict[str, Any]) -> str:
+    """One test run; a run that includes LEDGER's own checks also lists each role's result."""
+    html = f"{esc(run['suite'])}: {badge(run['verdict'] or run['status'])} {_counts(run)}"
+    for check in run.get("checks") or []:
+        label = CHECK_ROLES.get(check["role"], check["role"])
+        html += (
+            f'<br><span class="muted">{esc(label)}:</span> {badge(check["verdict"])} '
+            f"{_counts(check)}"
+        )
+    return html
+
+
 def objective_page(data: dict[str, Any], now: datetime) -> str:
     item = data["objective"]
     stats = item["progress"]
@@ -578,7 +607,7 @@ def objective_page(data: dict[str, Any], now: datetime) -> str:
         ["Requirement", "Type", "Status", ("Priority", "num"), "Acceptance criteria"],
         [
             [
-                esc(row["title"]),
+                esc(row["title"]) + _criteria_badge(row["title"]),
                 esc(row["requirement_type"]),
                 badge(row["status"]),
                 esc(row["priority"]),
@@ -607,12 +636,9 @@ def objective_page(data: dict[str, Any], now: datetime) -> str:
     )
     capability_rows = []
     for row in data["capabilities"]:
-        evidence = "<br>".join(
-            f"{esc(run['suite'])}: {badge(run['verdict'] or run['status'])} "
-            f"{esc(run['passed'])} passed, {esc(run['failed'])} failed, "
-            f"{esc(run['errors'])} errors"
-            for run in row["verification_evidence"]
-        ) or esc(None)
+        evidence = "<br>".join(_run_evidence(run) for run in row["verification_evidence"]) or esc(
+            None
+        )
         capability_rows.append(
             [
                 esc(row["name"]),
