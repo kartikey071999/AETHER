@@ -158,7 +158,9 @@ async def test_failed_report_appends_rework_then_escalates(harness: Harness) -> 
     assert len(escalations) == 1
 
 
-async def test_rework_reserves_the_same_ram_as_the_implementation_step(harness: Harness) -> None:
+async def test_rework_reserves_the_same_ram_and_disk_as_the_implementation_step(
+    harness: Harness,
+) -> None:
     objective_id = await harness.objective()
     await complete_all(harness, objective_id)
     await harness.send(
@@ -167,6 +169,7 @@ async def test_rework_reserves_the_same_ram_as_the_implementation_step(harness: 
     tasks = await harness.tasks(objective_id)
     [rework] = [task for key, task in tasks.items() if key.startswith("rework.")]
     assert rework.estimated_ram_mb == tasks["implementation"].estimated_ram_mb
+    assert rework.estimated_disk_mb == tasks["implementation"].estimated_disk_mb
 
 
 async def test_rework_that_would_exceed_the_task_limit_escalates(harness: Harness) -> None:
