@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from aether.api.dashboard.render import badge, css_token, empty, esc, human_bytes, when
+from aether.chat.intake import parse_message
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
 AGENT_ORDER = ("ORCHESTR", "SCOUT", "ROGUE", "WARDEN", "FORGE", "LEDGER", "MUSE")
@@ -173,6 +174,18 @@ def _code(turn: dict[str, Any]) -> str:
     )
 
 
+CRITERIA_HINT = (
+    "Tip: add a few '- ' lines saying what it must do; they become the acceptance checks."
+)
+
+
+def _lacks_criteria(text: Any) -> bool:
+    try:
+        return not parse_message(str(text or "")).has_user_criteria
+    except ValueError:
+        return False
+
+
 def _request(turn: dict[str, Any], now: datetime) -> str:
     objective = turn.get("objective") or {}
     references = objective.get("reference_urls") or []
@@ -181,17 +194,30 @@ def _request(turn: dict[str, Any], now: datetime) -> str:
         f'<li class="chip" title="{esc(url)}">{esc(host_of(str(url)))}</li>' for url in references
     )
     refs = f'<ul class="chips" aria-label="Pages to research">{chips}</ul>' if chips else ""
+    # ORCHESTR fills defaults into the objective, so only the user's own text says what they listed.
+    defaulted = bool(criteria) and _lacks_criteria(turn.get("text"))
+    label = (
+        '<p class="muted small criteria-label">Default check (you did not list any)</p>'
+        if defaulted
+        else ""
+    )
     crit = (
-        '<ul class="criteria" aria-label="Acceptance criteria">'
+        label
+        + f'<ul class="criteria" aria-label="{"Default check" if defaulted else "Acceptance criteria"}">'
         + "".join(f"<li>{esc(item)}</li>" for item in criteria)
         + "</ul>"
         if criteria
         else ""
     )
+    hint = (
+        f'<p class="muted small criteria-hint">{esc(CRITERIA_HINT)}</p>'
+        if turn.get("status") != "answered" and _lacks_criteria(turn.get("text"))
+        else ""
+    )
     return (
         f'<article class="turn turn-user"><div class="bubble">{esc(turn.get("text"))}</div>'
         f'<div class="turn-meta">You &middot; {when(turn.get("created_at"), now)}</div>'
-        f"{refs}{crit}</article>"
+        f"{refs}{crit}{hint}</article>"
     )
 
 
