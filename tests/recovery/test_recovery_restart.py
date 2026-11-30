@@ -148,6 +148,9 @@ FAST = ScenarioTiming(
 )
 
 
+BUSY_TIMEOUT_SECONDS = 60
+
+
 async def _objective_rows(database: Database, title_prefix: str) -> list[ObjectiveRecord]:
     async with database.sessions() as session:
         rows = await session.scalars(
@@ -186,7 +189,12 @@ async def _create_message(database: Database) -> MessageRecord:
 async def test_redelivered_objective_after_crash_is_created_and_planned_once(
     tmp_path: Path,
 ) -> None:
-    settings = scenario_settings(tmp_path)
+    # The scenario's agents keep writing while the test reads and stops the engine; on a loaded
+    # host SQLite's default 5 s busy timeout lets a commit fail with "database is locked".
+    settings = scenario_settings(
+        tmp_path,
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'aether.db').as_posix()}?timeout={BUSY_TIMEOUT_SECONDS}",
+    )
     first = CapabilityScenario(settings, timing=FAST, resource_monitor=QuietMonitor())
     async with first:
         objective_id = await first.submit_objective(tag="redelivery")
