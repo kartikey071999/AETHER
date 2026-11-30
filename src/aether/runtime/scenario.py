@@ -275,11 +275,20 @@ class ScenarioTiming:
     requirement_wait_seconds: float = 30.0
 
 
+SCENARIO_SQLITE_BUSY_TIMEOUT_SECONDS = 60
+
+
 def scenario_settings(root: Path, *, database_url: str | None = None) -> AetherSettings:
     """Self-contained settings under ``root`` (SQLite unless ``database_url`` is given)."""
+    if not database_url:
+        # The busy timeout lets writers wait out lock contention on a loaded host instead of failing.
+        database_url = (
+            f"sqlite+aiosqlite:///{(root / 'aether.db').as_posix()}"
+            f"?timeout={SCENARIO_SQLITE_BUSY_TIMEOUT_SECONDS}"
+        )
     return AetherSettings(
         _env_file=None,
-        database_url=database_url or f"sqlite+aiosqlite:///{(root / 'aether.db').as_posix()}",
+        database_url=database_url,
         data_dir=root / "data",
         log_dir=root / "logs",
         artifact_dir=root / "artifacts",
