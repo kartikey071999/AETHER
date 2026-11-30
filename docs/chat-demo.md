@@ -101,15 +101,21 @@ URLs in the message are reference pages the agents may read (below).
    SCOUT and ROGUE research, consolidation, WARDEN security review, FORGE implementation, LEDGER
    verification. Research is scoped to your reference pages.
 5. **Research and adoption.** ROGUE submits its findings to SCOUT, which adopts one approach and
-   raises a requirement carrying your criteria.
+   raises a requirement carrying your criteria. If research adopts nothing but your message has
+   completion criteria, SCOUT raises a requirement titled `User-specified: <title>` built from
+   those criteria instead. It is marked low confidence and still goes through WARDEN, FORGE and
+   LEDGER. Without criteria, nothing is raised (see [Known limitations](#known-limitations)).
 6. **Review.** WARDEN decides each subprocess FORGE and LEDGER will run, bound to the
    operation's hash. Nothing runs without a matching decision.
 7. **Build.** FORGE writes the code and tests in a per-task workspace from a deterministic
    template or a validated model plan. Its model is not offered network tools: research is
    SCOUT's job.
-8. **Verify.** LEDGER runs the tests itself and maps each criterion to a passing test, matching
-   by name or by reading the test source with `ast` (it never imports it). Only a criterion with
-   a passing test counts as verified.
+8. **Verify.** LEDGER runs FORGE's tests itself and maps each criterion to a passing test, matching
+   by name or by reading the test source with `ast` (it never imports it). For a criterion that
+   gives quoted input/output examples (`'IN' -> 'OUT'`), LEDGER also writes and runs its own
+   checks in a second, isolated pytest run, which needs its own WARDEN approval. Only a criterion
+   with a passing test (and, where it has examples, a passing LEDGER check) counts as verified.
+   See [ledger-authored-tests.md](ledger-authored-tests.md).
 9. **Answer.** ORCHESTR asks MUSE to tell you. The page shows MUSE's latest message, with
    separate **Verified** and **Uncertain** sections, and also writes it to
    `data_dir/outbox/*.md`.
@@ -132,31 +138,50 @@ skill, capability, test, execution, verification and implementation) and the fin
 Threads are listed on the left; `?thread=<id>` links to one. The page is server-rendered, escapes
 all user and model text, and has no inline scripts.
 
+Two more parts appear on a request turn:
+
+- **Code FORGE wrote.** A collapsed "Code FORGE wrote" section lists the files FORGE reported
+  for its latest successful attempt, with LEDGER's verdict line (for example
+  `LEDGER: verified (3 passed, 0 failed)`) visible without opening it. Only files inside that
+  task's workspace are read: at most 10 files, 64 KiB each, and no links, binary files or
+  paths outside the workspace. Anything skipped is shown with the reason.
+- **Resume and Cancel.** A request that is blocked or paused shows **Resume** and **Cancel**.
+  Cancel also works while the request is active. Both ask ORCHESTR to change the objective's
+  status, like any other status change. After a resume you are alerted again only if the last
+  alert was more than an hour ago. Resume starts a fresh wait for an approved requirement
+  (10 minutes by default); it does not add a source, so send the request again with a
+  documentation link when research found none.
+
 The same data is available from the API, with the Bearer token for posting:
 
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /chat/messages` | Send a message (`202`) |
+| `POST /chat/objectives/{id}/cancel` | Cancel a chat request (`202`, admin token). Allowed from active, blocked or paused |
+| `POST /chat/objectives/{id}/resume` | Resume a chat request (`202`, admin token). Allowed from blocked or paused; optional `{"reason": "..."}` (at most 500 characters) |
 | `GET /chat/threads` | List threads |
-| `GET /chat/threads/{id}` | One thread with objectives, tasks, timeline and answer |
+| `GET /chat/threads/{id}` | One thread with objectives, tasks, timeline, code and answer |
 
 ## Tests
 
 These run offline against SQLite and mock models:
 
 ```powershell
-uv run pytest tests/api/test_chat.py tests/unit/chat -q
+uv run pytest tests/api/test_chat.py tests/api/test_chat_code.py tests/unit/chat -q
 ```
 
 They cover token enforcement, a message becoming a queued objective, the thread view, 404
-handling, escaped rendering, token generation in `aether serve` and the status-question rules.
+handling, escaped rendering, token generation in `aether serve`, the status-question rules,
+Resume and Cancel (including the statuses each one allows), and the code and verdict display.
 The full capability flow with mock models is in [e2e.md](e2e.md).
 
 ## Known limitations
 
-- **No usable source, no build.** If research adopts nothing (for example, pages that cannot be
-  read and no models), FORGE stays held and ORCHESTR escalates after `requirement_wait_minutes`
-  (default 10). The objective can end blocked.
+- **No usable source, no build, unless you gave criteria.** If research adopts nothing, a
+  request with completion criteria gets a `User-specified` requirement (see step 5), and the
+  build can proceed. A request without criteria, or one that ORCHESTR generated, gets none:
+  FORGE stays held and ORCHESTR escalates after `requirement_wait_minutes` (default 10). The
+  objective can then end blocked; use Resume after sending a documentation link, or Cancel.
 - **FORGE has no generic deterministic plan.** Only the known capability template
   (`text_statistics`) builds without a model. Anything else needs a validated model plan, and if
   the single draft fails the task blocks and is escalated.
@@ -166,12 +191,14 @@ The full capability flow with mock models is in [e2e.md](e2e.md).
   instead of 2048 MB, so the demo no longer stalls on ordinary machines. A rework task after a
   failed verification is still estimated at 2048 MB, so on a very low-memory host that one can
   wait.
-- **No Resume or Cancel in the chat yet.** When an objective ends up blocked, the Build page only
-  shows that state; there is no button to resume or cancel it. The API has
-  `POST /tasks/{id}/pause|cancel|resume` (admin token), but resume accepts only paused tasks.
-  Planned as follow-up T-077.
-- **LEDGER does not write tests yet.** It verifies the tests FORGE produced; LEDGER-authored
-  tests are not implemented.
+- **LEDGER writes only its own example checks.** It writes and runs checks only for criteria
+  with quoted examples. Other criteria (behaviour, performance, errors, "is idempotent") are
+  still proven only by FORGE's tests. See [ledger-authored-tests.md](ledger-authored-tests.md)
+  for what those checks do and do not cover.
+- **Open: WARDEN's approval of LEDGER's second run has not been seen live.** The second run
+  needs its own WARDEN decision. Tests cover that path, but no live chat run has shown it yet.
+- **Open: MUSE's answer does not yet name a user-specified requirement.** When the requirement
+  comes from your criteria (see step 5), the answer does not say so.
 - **Read-only access to references.** The grant allows fetching pages from the listed hosts
   only. Nothing else is opened up, and high-impact actions still need an explicit approval.
 - **Single user, local only.** The page is meant for `127.0.0.1` with one shared token. It has no
