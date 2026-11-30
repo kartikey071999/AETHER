@@ -16,10 +16,22 @@ from aether.communication.contracts import (
     build_message,
 )
 from aether.communication.messages import AgentId, AgentMessage
-from aether.storage.models import ObjectiveRecord, TaskStatus
+from aether.storage.models import ObjectiveRecord, RequirementStatus, TaskRecord, TaskStatus
 
 SATISFIED = "criterion_satisfied"
 FAILED = "criterion_failed"
+USER_REQUIREMENT_PREFIX = "User-specified:"
+USER_CRITERIA_LABEL = "Built from your own criteria"
+# Requirements that do not (or no longer) authorize the work the answer describes.
+_NOT_APPROVED = frozenset(
+    {
+        RequirementStatus.PROPOSED.value,
+        RequirementStatus.EVALUATING.value,
+        RequirementStatus.NEEDS_EVIDENCE.value,
+        RequirementStatus.REJECTED.value,
+        RequirementStatus.SUPERSEDED.value,
+    }
+)
 
 
 def normalize(text: str) -> str:
@@ -125,6 +137,30 @@ async def _rework(env: Env, objective: ObjectiveRecord, payload: TestReportPaylo
     )
 
 
+async def _requirement_results(env: Env, tasks: list[TaskRecord]) -> list[dict[str, str]]:
+    """Titles of the approved requirements the objective's tasks were built for.
+
+    A user-specified requirement gets its own label so the final answer says the build followed
+    the user's own criteria.
+    """
+    results: list[dict[str, str]] = []
+    seen: set[UUID] = set()
+    for task in tasks:
+        if task.requirement_id is None or task.requirement_id in seen:
+            continue
+        seen.add(task.requirement_id)
+        requirement = await env.store.get_requirement(task.requirement_id)
+        if requirement is None or str(requirement.status) in _NOT_APPROVED:
+            continue
+        label = (
+            USER_CRITERIA_LABEL
+            if requirement.title.startswith(USER_REQUIREMENT_PREFIX)
+            else "requirement"
+        )
+        results.append({label: requirement.title})
+    return results
+
+
 async def evaluate_completion(env: Env, objective: ObjectiveRecord) -> bool:
     """Complete the objective iff every criterion is verified and every live task is done."""
     if objective.status != "active" or not objective.completion_criteria:
@@ -170,7 +206,10 @@ async def evaluate_completion(env: Env, objective: ObjectiveRecord) -> bool:
         key=f"final:{objective.id}",
         what_happened=f"Objective '{objective.title}' is complete.",
         objective=objective,
-        results=[{"objective": objective.title, "tasks_completed": len(tasks)}],
+        results=[
+            {"objective": objective.title, "tasks_completed": len(tasks)},
+            *await _requirement_results(env, tasks),
+        ],
         verified=criteria,
         uncertain=["Behaviour outside the listed completion criteria was not independently tested"],
     )
