@@ -21,70 +21,88 @@ Docs: https://docs.python.org/3/library/re.html
 
 ## What the chat does with your message
 
-- **The first sentence is the title.** If you write no sentence, the first `- ` line is used. If you
-  paste only a link, the title becomes "Build what the documentation at <site> describes". The
-  whole message is still kept as the description, so extra detail after the first sentence is not
-  lost.
-- **Lines starting with `- `, `* ` or a number (`1.`, `2)`) are acceptance checks.** They are what
-  AETHER must prove before it calls the work done. The chat keeps at most 12 of them, each cut
-  at 500 characters.
+- **The first sentence is the title.** It ends at the first `.`, `!` or `?` followed by a space
+  or new line, and is cut at 120 characters. Your lines are joined, so if the first line has no
+  full stop, the title runs on into the next line. If you write no sentence, the first `- ` line
+  is used. If you paste only a link, the title becomes "Build what the documentation at <site>
+  describes". The whole message is also kept as the description.
+- **Lines starting with `- `, `* ` or a number (`1.`, `2)`) are always checks.** They are what
+  AETHER must prove before it calls the work done, and they are not part of the request text. So
+  do not put numbered *instructions* in a list; write them as sentences. The chat keeps at most
+  12 checks, each cut at 500 characters. Extra ones are dropped without a warning.
 - **Everything else is the request.** Messages must not be empty or longer than 8000 characters.
-- **If you write no checks,** AETHER fills in generic default ones, so write your own when you
-  can.
+- **If you write no checks,** AETHER adds one general check ("The capability is implemented and
+  verified against its acceptance criteria", or similar). It says nothing specific, so LEDGER (the
+  verifier) only has the builder's own tests to go on. Write your own when you can.
 
-## Examples in a check are tested for real
+## Examples in a check
 
-If a check contains a quoted example such as `converts 'A B' to 'a_b'`, LEDGER (the verifier) turns
-it into its own small test and runs it. It does not rely only on tests the builder wrote.
+If a check contains a quoted example such as `converts 'A B' to 'a_b'`, LEDGER tries to test it
+itself, not only through the builder's tests. This works for a function that takes one piece of
+text and returns text: LEDGER calls it with the first quoted value and expects exactly the
+second. It uses the function the builder's tests call with that input, or the only function
+they call.
 
-It recognises a pair of quoted values (single quotes, double quotes or backticks) joined by
-`to`, `into`, `as`, `->`, `becomes`, `gives`, `yields`, `returns` or `produces`, or the
-reverse form `returns 'a_b' for 'A B'`. Tips:
+What it recognises:
 
-- Use a verb like "converts", "turns", "formats" or "returns" next to the examples. Words like
-  `to` and `as` on their own are not enough.
-- Put exact text in quotes, one example per pair (up to 8 per check).
-- A check that says **not**, **never**, **no**, **without**, **rejects**, **raises** or
-  **fails** is not turned into an example test. Write error cases as plain descriptions.
-- If LEDGER cannot tell which function to call, that check is reported as unproven rather than
-  passed.
+- Two quoted values (single quotes, double quotes or backticks) joined by `->`, `=>`, `→`,
+  `becomes`, `gives`, `yields`, `returns`, `produces` or `outputs`, or the reverse form
+  `returns 'a_b' for 'A B'`.
+- Joined by `to`, `into` or `as`, it also needs a word such as "convert", "turn", "format",
+  "normalize", "map", "transform", "rewrite", "encode", "decode", "change" or "return"
+  somewhere in the check.
+- Up to 8 examples per check.
+
+What stops a check from becoming an example test:
+
+- Negative words anywhere in it: **not**, **never**, **no**, **without**, **cannot**,
+  **rejects**, **raises**, **fails**, or anything ending in "n't" such as "don't". Write error
+  cases as plain descriptions.
+- Quotes that do not pair up, for example an apostrophe inside single-quoted text. Use double
+  quotes around that text.
+
+If LEDGER finds an example but cannot tell which function to call, it reports that check as
+**unproven**, and an unproven check stops the request from being marked done. Checks without
+a quoted pair are fine; they are just described and judged by the builder's tests.
 
 ## Pasting a documentation link
 
 Paste a full `http://` or `https://` link anywhere in the message (up to 10). AETHER then:
 
-- reads that site during research, read-only, and nothing else is opened up;
-- trusts it **only for this request**, and only for 24 hours;
+- allows reading the **whole site** the link points to (for example all of `docs.python.org`,
+  not just that page, but not other sites or sub-sites), read-only. Nothing else is opened up;
+- gives that permission **only for this request**, for 24 hours from when you send it.
+  Resume does not renew it. It is permission to read, not trust in what the site says;
 - ignores links it cannot use, such as IP addresses, `localhost` and single-word host names.
 
-Only you can do this: agents cannot attach links to their own work. In the readable text, a link
-appears as its host name.
+Only you can do this: agents cannot attach links to their own work. In the title and checks, a
+link is shortened to its site name; the full link is kept.
 
 ## When research finds nothing
 
 Sometimes the agents cannot find or read a usable approach.
 
-- **You wrote checks:** AETHER builds from your request and your checks. The work still goes
-  through security review, building and verification, just like an approach it found itself.
-- **You wrote no checks:** there is nothing to build from. The builder waits, and after 10
-  minutes AETHER raises an alert and the request may end up **blocked**.
+- **You wrote checks of your own:** AETHER builds from your request and your checks. This
+  starts only after research has finished reporting back, and the approach is marked low
+  confidence. It still goes through security review, building and verification, and your
+  checks must pass.
+- **You wrote no checks:** there is nothing to build from. The builder waits, and when the wait
+  ends (10 minutes by default) AETHER raises an alert and the request is **blocked**.
 
 A blocked or paused request shows **Resume** and **Cancel** buttons. Resume starts a fresh
-10-minute wait. It does not add a source, so if nothing changed it blocks again. It is usually
-better to cancel and send the request again with checks or a documentation link.
+10-minute wait. It does not add a source, so if nothing changed it blocks again. Resume can also
+be refused when AETHER already has the maximum number of active requests. It is usually better
+to cancel and send the request again with checks or a documentation link.
 
 ## Asking "any update?"
 
-A short message such as "status?", "any update?" or "how is it going?" is answered straight away
-from your earlier requests in the same conversation (the last five). It does not start a new
-build. A message is treated as a request instead if it:
+A short question about progress, such as "status?", "any update?" or "how is it going?", gets an
+instant answer from your earlier requests in the same conversation (the last five). It does not
+start a new build. A request to build or change something is built, not answered. Links and
+long messages (over 240 characters) are always treated as requests.
 
-- is longer than 240 characters,
-- contains a link or a `- ` line, or
-- contains a build word such as build, create, add, make, write, fix or support.
-
-So "any update on the parser?" is a status question, but "any update, and also add a flag" is a
-new request.
+To be safe, start requests with a clear action, like "Build…" or "Add…", and keep questions
+about progress short and separate.
 
 ## Examples
 
@@ -99,7 +117,8 @@ Write a function that converts a title to a URL slug.
 - keeps digits, so it turns 'Top 10 Tips' into 'top-10-tips'
 ```
 
-*Why:* clear goal, and both checks have a concrete example LEDGER will test itself.
+*Why:* clear goal, and both checks have a quoted pair with a linking verb. LEDGER tries to
+test them itself; they suit a function that takes text and returns text.
 
 **2. A link plus checks**
 
@@ -107,21 +126,26 @@ Write a function that converts a title to a URL slug.
 Build a helper that parses ISO 8601 dates, using
 https://docs.python.org/3/library/datetime.html
 
-- parses '2024-03-01' as March 1st, 2024
+- parses the text '2024-03-01' into March 1st, 2024
 - rejects a date like '2024-13-45' with a clear error
 ```
 
-*Why:* the link gives research a source and counts as a read-only permission for this request
-only. The second check has no quoted pair, so it stays a plain description.
+*Why:* the link gives research a source, and permission to read that site for this request
+only. Neither check has a quoted pair, so both are plain descriptions. That is deliberate: a date
+parser returns a date, not text, so LEDGER's text-to-text example test would not fit.
+Your checks still give the build something to be judged against.
 
-**3. Plain prose for something small**
+**3. Your own checks, with no link**
 
 ```text
-Build a function that counts words, lines and characters in a text.
+Add a function that counts the words in a text.
+
+- counts "a b c" as three words
+- returns zero for an empty string
 ```
 
-*Why:* short and specific. With no checks, default ones are used, so this works best for
-simple, well-known jobs.
+*Why:* short and specific. If research finds nothing, your checks mean AETHER can still build
+from them instead of getting stuck.
 
 ### Weak
 
@@ -131,10 +155,10 @@ simple, well-known jobs.
 Make my code better.
 ```
 
-*Why:* no target and nothing to verify. The title becomes this sentence, and the default checks
-cannot say what "better" means.
+*Why:* no target and no checks. The only check is the general default, which cannot say what
+"better" means. If research finds nothing, this request ends up blocked.
 
-**2. Examples with no verb, and no way to find them**
+**2. Examples that LEDGER cannot read**
 
 ```text
 Slugs.
@@ -142,6 +166,5 @@ Slugs.
 - 'A B' 'a-b'
 ```
 
-*Why:* the quoted values have no linking word, so LEDGER finds no example. The goal is a
-single word, and a bullet starting with quotes does not say what should happen.
-Write `converts 'A B' to 'a-b'` instead.
+*Why:* the quoted values have no linking word, so LEDGER finds no example, and the check does
+not say what should happen. The goal is also a single word, so the builder has to guess. Write `converts 'A B' to 'a-b'` instead.
