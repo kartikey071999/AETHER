@@ -792,8 +792,9 @@ _MAX_CITED_FINDINGS = 20
 def explicit_user_criteria(objective: ObjectiveRecord) -> list[str]:
     """The completion criteria the user wrote for a user-created objective, else ``[]``.
 
-    Agent-generated objectives and objectives that only carry ORCHESTR's default criteria
-    (the user gave none) do not qualify.
+    Agent-generated objectives do not qualify. ORCHESTR intake records ``criteria_from_user``
+    when the request carried criteria; for rows without that flag (created before it existed,
+    or outside intake) criteria equal to ORCHESTR's defaults mean the user gave none.
     """
     from aether.agents.orchestr.planner import DEFAULT_CRITERIA
 
@@ -804,6 +805,8 @@ def explicit_user_criteria(objective: ObjectiveRecord) -> list[str]:
         for item in objective.completion_criteria or []
         if isinstance(item, str) and item.strip()
     ]
+    if objective.criteria_from_user:
+        return criteria
     if tuple(criteria) in set(DEFAULT_CRITERIA.values()):
         return []
     return criteria

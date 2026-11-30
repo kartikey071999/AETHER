@@ -120,6 +120,8 @@ async def create_objective(
 
     kind = classify_objective(payload.title, payload.description)
     criteria = list(payload.completion_criteria) or list(DEFAULT_CRITERIA[kind])
+    # Generated objectives must carry criteria, but those come from an agent, not the user.
+    criteria_from_user = bool(payload.completion_criteria) and not generated
     objective_id = await env.store.objectives.create(
         title=payload.title,
         description=payload.description,
@@ -138,6 +140,7 @@ async def create_objective(
         generated_by_agent=generated,
         correlation_id=message.correlation_id,
         reference_urls=references,
+        criteria_from_user=criteria_from_user,
     )
     if references:
         # Granted before planning so the first research task can already read them.

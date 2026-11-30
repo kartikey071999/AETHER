@@ -6,6 +6,7 @@ from orchestr_helpers import Harness
 from aether.agents.base import UnsupportedMessageType
 from aether.agents.orchestr import OrchestrAgent
 from aether.agents.orchestr.limits import OrchestrLimits
+from aether.agents.orchestr.planner import DEFAULT_CRITERIA, classify_objective
 from aether.communication.contracts import (
     InvalidPayload,
     ObjectiveCreatePayload,
@@ -96,7 +97,19 @@ async def test_redelivered_objective_creates_one_objective_and_one_plan(
 
 async def test_default_criteria_are_persisted_when_none_given(harness: Harness) -> None:
     objective_id = await harness.objective("Research vector databases", criteria=())
-    assert (await harness.get_objective(objective_id)).completion_criteria
+    objective = await harness.get_objective(objective_id)
+    assert objective.completion_criteria
+    assert objective.criteria_from_user is False
+
+
+async def test_user_supplied_criteria_are_flagged_even_if_they_match_a_default(
+    harness: Harness,
+) -> None:
+    default = list(DEFAULT_CRITERIA[classify_objective("Research vector databases", "")])
+    objective_id = await harness.objective("Research vector databases", criteria=default)
+    objective = await harness.get_objective(objective_id)
+    assert objective.completion_criteria == default
+    assert objective.criteria_from_user is True
 
 
 async def test_invalid_payload_is_rejected_and_recorded(harness: Harness) -> None:
@@ -185,6 +198,7 @@ async def test_generated_objective_is_accepted_with_capped_priority(harness: Har
     objective = await harness.get_objective(objective_id)
     assert objective.generated_by_agent
     assert objective.base_priority == 60
+    assert objective.criteria_from_user is False
 
 
 async def test_generated_objectives_are_rate_limited(harness: Harness) -> None:
