@@ -120,10 +120,14 @@ async def test_adapter_refuses_grant_for_a_different_operation(
 
 @pytest.mark.slow
 async def test_timeout_kills_the_whole_process_tree(registry, approve, roots, database) -> None:
+    # Two interpreter start-ups (the venv launcher adds more) can take seconds on a busy Windows
+    # host, so the timeout must outlast them for child.pid to exist; the script then sleeps far
+    # beyond it, so only the timeout (not the script) can end the run.
+    timeout = 20
     result = await _approved_run(
         registry,
         approve,
-        {"argv": [sys.executable, "-c", CHILD_TREE_SCRIPT], "timeout_seconds": 5},
+        {"argv": [sys.executable, "-c", CHILD_TREE_SCRIPT], "timeout_seconds": timeout},
     )
     assert result.timed_out
     assert not result.succeeded
@@ -135,7 +139,7 @@ async def test_timeout_kills_the_whole_process_tree(registry, approve, roots, da
     assert run is not None
     assert run.status == RunStatus.FAILED
     assert run.resource_usage["timed_out"] is True
-    assert run.resource_usage["duration_seconds"] >= 5
+    assert run.resource_usage["duration_seconds"] >= timeout
     assert run.resource_usage["peak_rss_bytes"] > 0
 
 
