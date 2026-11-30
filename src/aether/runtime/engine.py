@@ -24,6 +24,7 @@ from aether.agents.base import (
 )
 from aether.agents.work_queue import AgentWorkQueue, WorkQueueService
 from aether.communication.bus import InvalidMessageTransition, MessageBus
+from aether.communication.contracts import ContractViolation, validate_message
 from aether.communication.messages import AgentId, AgentMessage
 from aether.config import AetherSettings
 from aether.observability.events import build_event
@@ -58,6 +59,26 @@ from aether.workflows.facade import AgentWorkflows
 
 _MIB = 1024 * 1024
 _MAX_ERROR_CHARS = 2000
+
+
+def _contract_violation(message: AgentMessage) -> dict[str, Any] | None:
+    """Structured rejection for a message that breaks the inter-agent contract, else None.
+
+    Never echoes payload values: only the violation kind, the route and the contract's own
+    (value-free) description.
+    """
+    try:
+        validate_message(message)
+    except ContractViolation as exc:
+        return {
+            "error": "contract_violation",
+            "violation": type(exc).__name__,
+            "message_type": message.message_type.value,
+            "source_agent": message.source_agent.value,
+            "target_agent": message.target_agent.value,
+            "detail": str(exc)[:_MAX_ERROR_CHARS],
+        }
+    return None
 
 
 class ResourceSnapshotter(Protocol):
@@ -609,6 +630,14 @@ class Engine:
             )
             return
         try:
+            agent.ensure_accepts(message)
+            violation = _contract_violation(message)
+            if violation is not None:
+                self._logger.warning(
+                    "%s rejected %s: %s", agent.agent_id, message.message_id, violation["violation"]
+                )
+                await self._finish_message(message, self._bus.mark_failed, json.dumps(violation))
+                return
             async with self._agent_locks[agent.agent_id]:
                 await agent.dispatch_message(message, self.context_for(agent.agent_id))
         except UnsupportedMessageType as exc:

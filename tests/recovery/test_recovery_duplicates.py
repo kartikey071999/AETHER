@@ -45,7 +45,7 @@ async def test_republishing_a_message_is_a_noop(sessions) -> None:
     assert await _count(sessions, MessageRecord) == 1
     async with sessions() as session:
         stored = await session.get(MessageRecord, message.message_id)
-    assert stored is not None and stored.payload == {}  # first write wins
+    assert stored is not None and stored.payload == message.payload  # first write wins
     assert (await event_counts(sessions, message.message_id))["message.published"] == 1
 
 

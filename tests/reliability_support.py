@@ -209,7 +209,12 @@ def assign_message(target: AgentId = AgentId.FORGE, **overrides: Any) -> AgentMe
         "source_agent": AgentId.ORCHESTR,
         "target_agent": target,
         "message_type": MessageType.TASK_ASSIGN,
-        "payload": {},
+        "payload": {
+            "task_id": str(uuid4()),
+            "objective_id": str(uuid4()),
+            "title": "work",
+            "assigned_agent": target.value,
+        },
     }
     values.update(overrides)
     return AgentMessage(**values)
