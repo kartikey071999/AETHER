@@ -11,6 +11,7 @@ from aether.communication.contracts import (
     AcceptanceResult,
     BlockerKind,
     BlockerPayload,
+    ObjectiveUpdatePayload,
     TaskOutcome,
     TaskResultPayload,
     TestCounts,
@@ -186,3 +187,77 @@ async def test_requirement_wait_bound_is_configurable(harness: Harness) -> None:
     harness.clock.advance(seconds=31)
     await harness.tick()
     assert len(_muse(harness)) == 1
+
+
+async def test_resumed_requirement_wait_reblocks_and_notifies_within_the_dedupe_window(
+    harness: Harness,
+) -> None:
+    objective_id = await harness.objective()
+    tasks = await _reach_implementation(harness, objective_id)
+    harness.clock.advance(minutes=10)
+    await harness.tick()
+    assert (await harness.get_objective(objective_id)).status == "blocked"
+    assert len(_muse(harness)) == 1
+
+    for episode in range(2):
+        harness.clock.advance(minutes=1)
+        resume = await harness.send(
+            AgentId.MUSE,
+            ObjectiveUpdatePayload(
+                objective_id=objective_id, reason="try waiting again", status="active"
+            ),
+        )
+        await harness.agent.dispatch_message(resume, harness.ctx)
+        assert (await harness.get_objective(objective_id)).status == "active"
+        assert len(_muse(harness)) == episode + 1
+
+        harness.clock.advance(minutes=9)
+        await harness.tick()
+        assert (await harness.get_objective(objective_id)).status == "active"
+        assert len(_muse(harness)) == episode + 1
+
+        harness.restart()
+        harness.clock.advance(minutes=1)
+        await harness.tick()
+        assert (await harness.get_objective(objective_id)).status == "blocked"
+        assert len(_muse(harness)) == episode + 2
+        assert await harness.state(tasks["implementation"].id) is TaskStatus.PENDING
+
+        await harness.tick()
+        assert len(_muse(harness)) == episode + 2
+
+    assert len(await harness.store.keyed_decisions("orchestr:escalated:")) == 3
+
+
+async def test_requirement_wait_triggers_share_one_update_per_resumed_episode(
+    harness: Harness,
+) -> None:
+    objective_id = await harness.objective()
+    await _reach_implementation(harness, objective_id)
+    harness.clock.advance(minutes=10)
+    await harness.tick()
+    assert (await harness.get_objective(objective_id)).status == "blocked"
+    assert len(_muse(harness)) == 1
+
+    await harness.store.tasks.create(
+        objective_id=objective_id,
+        title="Implement a second component",
+        assigned_agent=AgentId.FORGE.value,
+        actor="test",
+    )
+    await harness.send(
+        AgentId.MUSE,
+        ObjectiveUpdatePayload(
+            objective_id=objective_id, reason="try waiting again", status="active"
+        ),
+    )
+    harness.clock.advance(minutes=10)
+    await harness.tick()
+    assert (await harness.get_objective(objective_id)).status == "blocked"
+    assert len(_muse(harness)) == 2
+    assert len(await harness.store.keyed_decisions("orchestr:aggregated:")) == 1
+
+    harness.restart()
+    harness.clock.advance(minutes=10)
+    await harness.tick()
+    assert len(_muse(harness)) == 2
