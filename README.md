@@ -184,7 +184,9 @@ WARDEN.
 
 After applying migrations, run `uv run aether api serve`. The read-mostly FastAPI
 service binds to `AETHER_API_HOST=127.0.0.1` and `AETHER_API_PORT=8000` by default;
-OpenAPI documentation is at `/docs`. It opens the persistent database without
+OpenAPI documentation is at `/docs`. Requests whose `Host` header is not `127.0.0.1`,
+`localhost` or the configured `AETHER_API_HOST` are refused with 400 (DNS-rebinding guard).
+It opens the persistent database without
 starting runtime workers or contacting model providers. Run `aether run` separately
 to process submitted objectives, authorization responses, and running-task controls.
 
