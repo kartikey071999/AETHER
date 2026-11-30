@@ -42,6 +42,18 @@ Run the automated tests:
 uv run pytest
 ```
 
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [docs/architecture.md](docs/architecture.md) | Runtime, agents, bus, security, storage, observability, API |
+| [docs/chat-demo.md](docs/chat-demo.md) | The Build chat page: how to run it and its limitations |
+| [docs/dod-report.md](docs/dod-report.md) | Definition of Done (section 24) checked item by item, with test results and known gaps |
+| [docs/e2e.md](docs/e2e.md) | The end-to-end capability workflow and demo |
+| [docs/dashboard.md](docs/dashboard.md) | The operations dashboard |
+| [docs/deployment.md](docs/deployment.md) | PostgreSQL deployment and running several engines |
+| [docs/web-research.md](docs/web-research.md) | Web research tools and their security |
+
 ## Current implementation boundary
 
 The seven names and responsibilities are registered centrally; role-specific
