@@ -82,23 +82,36 @@ def validate_fields(provider: str, values: dict[str, SecretStr]) -> dict[str, Se
     return values
 
 
+def _system_tool(name: str) -> str:
+    """Absolute path of a Windows system tool, so a same-named program on PATH is never run."""
+    root = os.environ.get("SystemRoot", "")
+    tool = os.path.join(root, "System32", f"{name}.exe")
+    if not root or not os.path.isabs(tool) or not os.path.isfile(tool):
+        raise CredentialStoreError("Cannot locate Windows system tools")
+    return tool
+
+
+def _restrict_windows(path: Path) -> None:
+    # Apply an explicit user-only DACL before any plaintext is written.
+    identity = subprocess.run(
+        [_system_tool("whoami"), "/user", "/fo", "csv", "/nh"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sid = re.search(r"S-1-[0-9-]+", identity.stdout)
+    if sid is None:
+        raise CredentialStoreError("Cannot determine credential file owner")
+    subprocess.run(
+        [_system_tool("icacls"), str(path), "/inheritance:r", "/grant:r", f"*{sid[0]}:(F)"],
+        check=True,
+        capture_output=True,
+    )
+
+
 def _restrict(path: Path) -> None:
     if os.name == "nt":
-        # Apply an explicit user-only DACL before any plaintext is written.
-        identity = subprocess.run(
-            ["whoami", "/user", "/fo", "csv", "/nh"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        sid = re.search(r"S-1-[0-9-]+", identity.stdout)
-        if sid is None:
-            raise CredentialStoreError("Cannot determine credential file owner")
-        subprocess.run(
-            ["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid[0]}:(F)"],
-            check=True,
-            capture_output=True,
-        )
+        _restrict_windows(path)
     else:
         path.chmod(0o600)
 
