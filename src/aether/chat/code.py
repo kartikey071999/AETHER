@@ -19,6 +19,7 @@ MAX_NAME_CHARS = 200
 _OUTSIDE = "not shown: outside the task workspace"
 _MISSING = "not shown: the file is no longer in the workspace"
 _NOT_FILE = "not shown: not a regular file"
+_LINKED = "not shown: linked file"
 _BINARY = "not shown: binary file"
 _UNREADABLE = "not shown: the file could not be read"
 
@@ -116,6 +117,8 @@ def _load(path: Path, entry: dict[str, Any]) -> None:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise Refused(_NOT_FILE)
+        if info.st_nlink > 1:
+            raise Refused(_LINKED)
         entry["size"] = info.st_size
         data = handle.read(MAX_FILE_BYTES)
     truncated = info.st_size > len(data)

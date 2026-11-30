@@ -241,6 +241,26 @@ def test_symlinks_and_non_regular_files_are_refused(client, admin_headers, root,
     assert SECRET not in str(code)
 
 
+def test_hard_links_to_files_outside_the_workspace_are_refused(
+    client, admin_headers, root, tmp_path
+) -> None:
+    outside = tmp_path / "outside.env"
+    outside.write_text(SECRET)
+    thread, task = build(client, admin_headers, results=[("succeeded", ["linked.env", "real.py"])])
+    write(root, task, "real.py", "ok = True\n")
+    try:
+        os.link(outside, root / str(task) / "linked.env")
+    except OSError:
+        pytest.skip("this filesystem refuses hard links")
+    code = code_of(client, thread)
+    by_path = {f["path"]: f for f in code["files"]}
+    assert by_path["real.py"]["content"] == "ok = True\n"
+    assert (
+        by_path["linked.env"]["content"] is None and "linked file" in by_path["linked.env"]["note"]
+    )
+    assert SECRET not in str(code) and SECRET not in log_of(client, thread)
+
+
 def test_workspace_that_links_out_of_the_root_is_refused(
     client, admin_headers, root, tmp_path
 ) -> None:
