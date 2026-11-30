@@ -1,6 +1,6 @@
 """Chat API: a user message becomes an objective; the thread view shows the agents' work."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from aether.api.services import Services, require_admin
 from aether.chat.intake import MAX_MESSAGE_CHARS
+
+MAX_REASON_CHARS = 500
 
 chat_reads = APIRouter(prefix="/chat")
 chat_admin = APIRouter(prefix="/chat", dependencies=[Depends(require_admin)])
@@ -19,6 +21,23 @@ class ChatPost(BaseModel):
 
     text: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     thread_id: UUID | None = None
+
+
+class ObjectiveAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str | None = Field(default=None, max_length=MAX_REASON_CHARS)
+
+
+@chat_admin.post("/objectives/{objective_id}/{action}", status_code=202)
+async def control_objective(
+    objective_id: UUID,
+    action: Literal["cancel", "resume"],
+    api: Services,
+    body: ObjectiveAction | None = None,
+) -> JSONResponse:
+    reason = (body.reason if body else None) or None
+    return api.response(await api.chat.control(objective_id, action, reason), status_code=202)
 
 
 @chat_admin.post("/messages", status_code=202)
