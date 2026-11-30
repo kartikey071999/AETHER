@@ -1,14 +1,19 @@
 # AETHER
 
-A local-first Python foundation for the AETHER multi-agent runtime. The current
-slice provides validated configuration and message contracts, canonical roles
-for all seven agents, PostgreSQL persistence models and migrations, atomic task
-state transitions with audit events, and deterministic resource-aware task
-selection. It does not yet run autonomous agent workers.
+A local-first Python multi-agent runtime. `aether run` and `aether serve` run the
+seven agents (ORCHESTR, SCOUT, ROGUE, FORGE, LEDGER, WARDEN, MUSE) on a durable
+message bus with a deterministic resource-aware scheduler, a default-deny security
+layer, PostgreSQL persistence and migrations, and recoverable state. A Build chat
+page turns a request into an objective that the agents research, review, build and
+verify, and a Setup page configures model providers. This is the foundation plus
+one verified end-to-end capability flow, **not** the finished autonomous system;
+see [docs/dod-report.md](docs/dod-report.md) for what is verified and what is
+incomplete.
 
 ## Requirements
 
-- Python 3.12 or newer
+- Python 3.12 or newer is declared (`requires-python`); 3.14 is what is developed
+  and tested (`.python-version`). 3.12 and 3.13 are not tested.
 - [uv](https://docs.astral.sh/uv/)
 - PostgreSQL 15 or newer for persistent operation
 
@@ -42,17 +47,42 @@ Run the automated tests:
 uv run pytest
 ```
 
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [docs/architecture.md](docs/architecture.md) | Runtime, agents, bus, security, storage, observability, API |
+| [docs/chat-demo.md](docs/chat-demo.md) | The Build chat page: how to run it and its limitations |
+| [docs/dod-report.md](docs/dod-report.md) | Definition of Done (section 24) checked item by item, with test results and known gaps |
+| [docs/e2e.md](docs/e2e.md) | The end-to-end capability workflow and demo |
+| [docs/first-run.md](docs/first-run.md) | First run and the Setup page for model providers |
+| [docs/dashboard.md](docs/dashboard.md) | The operations dashboard |
+| [docs/deployment.md](docs/deployment.md) | PostgreSQL deployment and running several engines |
+| [docs/web-research.md](docs/web-research.md) | Web research tools and their security |
+
 ## Current implementation boundary
 
-The seven names and responsibilities are registered centrally; role-specific
-reasoning workflows are not implemented. Protected model integrations are available
-through the injectable `aether.models` package described below. Objectives,
-tasks, requirements, messages, audit events, security decisions, and resource
-measurements have relational records. Objective/task repositories currently
-cover creation and task transitions, and transitions write audit events in the
-same transaction. The scheduler selects from supplied ready-task candidates
-using dependencies, deadlines, CPU, RAM, disk reserve, concurrency limits, and
-wait-time aging; its decisions can be persisted as events.
+The seven agents are real and run inside one engine (`aether run`, or `aether
+serve` with the dashboard). Their names and responsibilities are registered
+centrally and each has its own package under `aether.agents`; ORCHESTR plans and
+schedules, SCOUT and ROGUE research, FORGE builds in a task workspace, LEDGER
+verifies independently by running tests, WARDEN decides operations, and MUSE
+writes user-facing messages. Skills and declarative workflows exist
+(`aether.skills`, `aether.workflows`), and agents may propose workflows through a
+controlled lifecycle. Protected model integrations are available through the
+`aether.models` package described below. Objectives, tasks, requirements,
+messages, audit events, security decisions, and resource measurements have
+relational records, and task transitions write audit events in the same
+transaction. The scheduler selects ready tasks using dependencies, deadlines, CPU,
+RAM, disk reserve, concurrency limits, and wait-time aging, and persists its
+decisions as events. For the architecture see
+[docs/architecture.md](docs/architecture.md).
+
+Still incomplete: FORGE has a deterministic build template only for the harmless
+`text_statistics` capability (anything else needs a validated model plan);
+LEDGER-authored tests are not implemented; the Build chat has no Resume/Cancel
+control for a blocked objective yet; and the single-user dashboard and API token
+are meant for loopback use only.
 
 Host CPU, available RAM, and free disk are persisted once at runtime startup and
 every `AETHER_RESOURCE_SAMPLE_SECONDS` (default 30, minimum 1), independently of
@@ -88,7 +118,7 @@ Pydantic payload model per `MessageType` (`PAYLOAD_MODELS`, `validate_payload`),
 plus `ROUTES`/`SENDERS` tables and `check_route` describing which agents may
 receive and send each type. `aether.agents.factory.build_agents` builds the seven
 agents, importing `aether.agents.<lowercase id>` and its `AGENT_CLASS` when the
-package exists and falling back to an inert placeholder otherwise.
+package exists and falling back to a placeholder otherwise (all seven packages exist).
 
 `resource.response` is ORCHESTR's reply to a resource request: `request_message_id`,
 `requested_by`, `decision` (`granted`, `deferred`, `denied`), `reason`, and optional
@@ -140,11 +170,12 @@ responses under `data_dir/web_cache/`. Derived web research is opt-in
 (`AETHER_RESEARCH__WEB_RESEARCH=true`). See [docs/web-research.md](docs/web-research.md)
 for the library comparison, security model and configuration.
 
-A continuously running worker lifecycle, wiring the tool registry into agent
-workflows, message delivery/recovery, a complete requirement workflow,
-independent test verification, personalization storage, and dashboard
-remain future phases. No arbitrary software installation or shell execution is
-exposed by this foundation.
+The worker lifecycle, tool wiring, message delivery and recovery, the
+requirement workflow, independent test verification, personalization storage and
+the dashboard are implemented; see [docs/dod-report.md](docs/dod-report.md) for
+how each was verified and what remains. No arbitrary software installation or
+shell execution is exposed: subprocesses must be allow-listed and approved by
+WARDEN.
 
 ## Local API
 
@@ -408,8 +439,7 @@ repositories and the runtime stage events through
 `aether run [--once] [--duration SECONDS]` builds the runtime from settings
 (spool at `data_dir/spool/events.jsonl`, rotating logs in `log_dir`), applies log
 retention once, replays the spool, then starts the engine, which emits
-`runtime.started`. The seven agents are inert placeholders until their behaviour
-is implemented. `aether events tail [--limit N]` prints the latest redacted
+`runtime.started`. `aether events tail [--limit N]` prints the latest redacted
 events from the database. `aether demo capability [--live]` runs the end-to-end
 capability workflow against the configured database and prints its persisted
 trace; see [docs/e2e.md](docs/e2e.md). Running more than one engine against one
