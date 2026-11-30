@@ -44,8 +44,12 @@ The token that authorizes sending:
 4. **Continue to Build**.
 
 Saved values override `.env`, take effect immediately in `aether serve` without a restart, and are
-never shown again. They are stored as plaintext JSON in `AETHER_DATA_DIR/credentials.json`
-(not encrypted), so protect that directory. The API behind the page is `GET /setup/providers`,
+never shown again. They are stored in `AETHER_DATA_DIR/credentials.json`: on Windows each value
+is DPAPI-encrypted (current-user scope, app-specific entropy) and the file has a user-only ACL; on
+other platforms values are unencrypted (marked `"encryption": "none"`) in a 0600 file, so protect
+that directory. Older plaintext files are migrated on first load, and values that cannot be
+decrypted (another user or machine) count as not configured until re-entered. See
+[first-run.md](first-run.md). The API behind the page is `GET /setup/providers`,
 `PUT /setup/providers/{provider}` and `POST /setup/providers/{provider}/test`, all admin-token
 only.
 

@@ -22,11 +22,18 @@ and falls back to `.env`; it does not erase environment credentials. Saved value
 take precedence over `.env`, and inputs never display saved values. A mixed-source
 provider is labelled `ui` if any field comes from the saved file.
 
-Credentials are plaintext JSON in `AETHER_DATA_DIR/credentials.json` (default
-`data/credentials.json`), not encrypted. Writes are atomic; POSIX permissions are
-user-only and Windows uses an explicit current-user ACL before writing. Protect
-the data directory and backups; never commit or share this file. A permissions or
-storage error fails the save rather than writing an unprotected fallback.
+Credentials are saved in `AETHER_DATA_DIR/credentials.json` (default
+`data/credentials.json`) as `{"version": 2, "encryption": ..., "values": {...}}`.
+On Windows every value is encrypted with DPAPI (current-user scope, with
+app-specific entropy) and the file also gets an explicit current-user-only ACL
+before anything is written. On other platforms values are not encrypted: the file
+is marked `"encryption": "none"` and has mode 0600 (owner-only). Writes are atomic.
+An older plaintext file is migrated to this format the first time it is loaded.
+A value that cannot be decrypted (another Windows user, or the file copied to
+another machine or platform) is treated as not configured, with a warning that
+names only the fields, until it is re-entered on the Setup page. Protect the data
+directory and backups; never commit or share this file. A permissions, encryption
+or storage error fails the save rather than writing an unprotected fallback.
 
 `aether serve` immediately swaps model clients and provider host permissions;
 in-flight calls finish on the previous clients before they close. GitHub updates
