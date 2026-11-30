@@ -19,22 +19,44 @@ uv run aether serve
 ```
 
 `aether serve` starts the agents and the dashboard in one process. It binds to `AETHER_API_HOST`
-(default `127.0.0.1`) and `AETHER_API_PORT` (default `8000`). Ctrl+C stops everything.
+(default `127.0.0.1`) and `AETHER_API_PORT` (default `8000`). Ctrl+C stops everything. No model
+credentials are needed to start it; see [first-run.md](first-run.md).
 
 The token that authorizes sending:
 
 - If `AETHER_API_TOKEN` is set, the page asks for it the first time. It is kept in the browser's
   `sessionStorage` and sent only as an `Authorization: Bearer` header.
 - If it is not set, `aether serve` generates a one-time token for this run and prints a link
-  such as `http://127.0.0.1:8000/dashboard/chat#token=...`. The token is in the URL fragment, so
-  the browser never sends it to the server. Open that link.
+  such as `http://127.0.0.1:8000/dashboard/chat#token=...` once the listener is ready. The token
+  is in the URL fragment, so the browser never sends it to the server. Open that link. The link
+  opens **Setup** instead of the Build page when no LLM provider is configured.
+
+### Setup page
+
+`/dashboard/setup` lets you enter model-provider credentials in the browser instead of editing
+`.env` (details and storage caveats in [first-run.md](first-run.md)):
+
+1. Enter the admin token and select **Connect**.
+2. For Azure OpenAI, Azure AI Foundry (Anthropic) or Groq, fill in the fields. GitHub's token is
+   optional and is for web research, not an LLM provider.
+3. **Test** sends a small live request (it may incur provider charges, times out after 15 s and
+   shows only success or an error code), then **Save**.
+4. **Continue to Build**.
+
+Saved values override `.env`, take effect immediately in `aether serve` without a restart, and are
+never shown again. They are stored as plaintext JSON in `AETHER_DATA_DIR/credentials.json`
+(not encrypted), so protect that directory. The API behind the page is `GET /setup/providers`,
+`PUT /setup/providers/{provider}` and `POST /setup/providers/{provider}/test`, all admin-token
+only.
+
+### Using the Build page
 
 Open `/dashboard/chat`, type a request and press **Ctrl+Enter** (or Send). The page refreshes
 every 3 seconds while work is in progress, and more slowly when idle.
 
-Real models are used for research and planning when providers are configured (see the README's
-model-provider section). Without configured models, research falls back to curated and local
-logic and the result will be thin.
+Real models are used for research and planning when providers are configured (Setup page or the
+README's model-provider section). Without configured models, research falls back to curated and
+local logic and the result will be thin.
 
 ## What to type
 
@@ -91,9 +113,12 @@ URLs in the message are reference pages the agents may read (below).
 ## Status questions
 
 A short message that asks about progress ("status?", "any update?", "how is it going?") is not a
-new request. It is answered immediately from that thread's own objectives and tasks, with status
-`answered`, and no objective is created. A message that contains URLs, bullet lists or a build
-verb is always treated as a request.
+new request. It is answered **instantly**: the `POST /chat/messages` response already carries the
+answer with status `answered` (no queueing, no ORCHESTR round trip), and the page shows it as
+AETHER's reply. The answer is built from that thread's own earlier objectives (up to the last
+five): each line gives the title, the objective status and a task progress summary. No objective is
+created. With no earlier request in the thread it says nothing is being built yet. A message that
+contains URLs, bullet lists or a build verb is always treated as a request.
 
 ## The page
 
@@ -131,9 +156,16 @@ The full capability flow with mock models is in [e2e.md](e2e.md).
 - **FORGE has no generic deterministic plan.** Only the known capability template
   (`text_statistics`) builds without a model. Anything else needs a validated model plan, and if
   the single draft fails the task blocks and is escalated.
-- **Host resources.** FORGE estimates 2048 MB of RAM. When less than that is free, the scheduler
-  defers it ("Insufficient available RAM for the estimate") and the request waits. On a
-  low-memory host the demo can stall at this step.
+- **Host resources.** The scheduler still defers a task whose estimate does not fit the free RAM,
+  CPU or disk ("Insufficient available RAM for the estimate"). Since #52 the planned estimates are
+  sized for a laptop (FORGE implementation 768 MB, LEDGER verification 512 MB, research 256 MB)
+  instead of 2048 MB, so the demo no longer stalls on ordinary machines. A rework task after a
+  failed verification is still estimated at 2048 MB, so on a very low-memory host that one can
+  wait.
+- **No Resume or Cancel in the chat yet.** When an objective ends up blocked, the Build page only
+  shows that state; there is no button to resume or cancel it. The API has
+  `POST /tasks/{id}/pause|cancel|resume` (admin token), but resume accepts only paused tasks.
+  Planned as follow-up T-077.
 - **LEDGER does not write tests yet.** It verifies the tests FORGE produced; LEDGER-authored
   tests are not implemented.
 - **Read-only access to references.** The grant allows fetching pages from the listed hosts

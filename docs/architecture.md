@@ -70,6 +70,10 @@ waiting time) and calls `choose_next`. A task is ineligible when:
 - available RAM is below the task's estimate;
 - running it would breach the free-disk reserve (default 5 GB).
 
+The default planned estimates are sized for a laptop (research 256 MB, consolidation 128 MB,
+security review 64 MB, FORGE implementation 768 MB, LEDGER verification 512 MB;
+[`orchestr/planner.py`](../src/aether/agents/orchestr/planner.py)).
+
 Among eligible tasks the score is the base priority plus capped wait-time aging (one point per
 hour, at most 30) plus deadline urgency. Every decision, including each deferral reason, is
 recorded as a `scheduler.decision` event.
@@ -223,7 +227,11 @@ Writes need `AETHER_API_TOKEN` as a Bearer token: `POST /objectives`,
 
 The dashboard in [`api/dashboard/`](../src/aether/api/dashboard/) is server-rendered with a CSP
 that forbids inline scripts. Pages: overview, objectives, tasks, security, resources, providers,
-events and the Build chat. See [dashboard.md](dashboard.md) and [chat-demo.md](chat-demo.md).
+events, the Build chat and Setup. The Setup page (`/dashboard/setup`, backed by the admin-only
+[`api/setup.py`](../src/aether/api/setup.py) routes under `/setup`) lets the operator enter
+model-provider credentials in the browser. They are saved to `credentials.json` in the data
+directory, override `.env`, and `aether serve` swaps its model clients without a restart; see
+[first-run.md](first-run.md). See [dashboard.md](dashboard.md) and [chat-demo.md](chat-demo.md).
 
 `aether serve` runs the agents and the dashboard in one process; `aether api serve` runs the API
 alone.
