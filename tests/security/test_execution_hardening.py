@@ -70,19 +70,24 @@ async def _http_operation(registry, approve, permissions, **kwargs):
 async def test_grandchild_killed_after_normal_parent_exit(
     registry, approve, roots, events_of
 ) -> None:
-    args = {"argv": [sys.executable, "-c", TREE], "timeout_seconds": 2}
+    # Two interpreter start-ups (the venv launcher adds another each) can take seconds on a busy
+    # Windows host, so the timeout only has to be far below the grandchild's 60s sleep: a run
+    # that waited for the surviving grandchild would time out (``succeeded`` is False) instead.
+    args = {"argv": [sys.executable, "-c", TREE], "timeout_seconds": 25}
     await approve(registry.build_operation(AgentId.FORGE, "run_process", args))
     result = await registry.invoke(AgentId.FORGE, "run_process", args)
     assert result.succeeded
-    assert result.duration_seconds < 2
+    assert result.duration_seconds < 25
     await _assert_tree_gone(roots)
     assert (await events_of("execution.finished"))[0].payload["success"]
 
 
 async def test_grandchild_killed_on_timeout(registry, approve, roots) -> None:
+    # The timeout must outlast interpreter start-up of the parent and grandchild (several seconds
+    # on a busy Windows host) so both PID files exist; the parent then sleeps until the timeout.
     args = {
         "argv": [sys.executable, "-c", TREE + "\ntime.sleep(60)"],
-        "timeout_seconds": 1,
+        "timeout_seconds": 10,
     }
     await approve(registry.build_operation(AgentId.FORGE, "run_process", args))
     result = await registry.invoke(AgentId.FORGE, "run_process", args)
@@ -95,7 +100,7 @@ async def test_grandchild_killed_on_cancellation(registry, approve, roots, datab
     await approve(registry.build_operation(AgentId.FORGE, "run_process", args))
     running = asyncio.create_task(registry.invoke(AgentId.FORGE, "run_process", args))
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(20):  # waits on interpreter start-up, which can take seconds
             while not (roots["workspace"] / "grandchild.pid").exists():
                 await asyncio.sleep(0.02)
         running.cancel()
@@ -438,12 +443,14 @@ async def test_runtime_and_output_limits_propagated_and_enforced(
         ]
     }
     operation = registry.build_operation(AgentId.FORGE, "run_process", args)
-    await approve(operation, restrictions=["max_runtime_seconds=1", "max_output_bytes=16"])
+    # The limit must outlast interpreter start-up so the output exists when it fires (the child
+    # then sleeps 60s); the duration bound only proves the limit, not the sleep, ended the run.
+    await approve(operation, restrictions=["max_runtime_seconds=10", "max_output_bytes=16"])
     grant = await permissions.authorize(operation)
-    assert grant.limits.max_runtime_seconds == 1
+    assert grant.limits.max_runtime_seconds == 10
     result = await adapter.execute(operation, grant)
     assert result.timed_out
-    assert result.duration_seconds < 3
+    assert result.duration_seconds < 30
     assert result.stdout_path.stat().st_size == 16
     assert result.stderr_path.stat().st_size == 16
     assert result.stdout_truncated and result.stderr_truncated
@@ -759,9 +766,10 @@ async def test_containment_failure_invokes_psutil_cleanup_and_records_failure(
 
     monkeypatch.setattr(ProcessContainment, "terminate", fail_once)
     monkeypatch.setattr(adapter_module, "kill_process_tree", record_fallback)
+    # Must outlast interpreter start-up so both PID files exist before the timeout fires.
     args = {
         "argv": [sys.executable, "-c", TREE + "\ntime.sleep(60)"],
-        "timeout_seconds": 1,
+        "timeout_seconds": 10,
     }
     await approve(registry.build_operation(AgentId.FORGE, "run_process", args))
     with pytest.raises(ExecutionFailed):
