@@ -29,7 +29,8 @@ what was verified. You can paste a documentation link and AETHER will read that 
 Everything is forbidden unless it is explicitly allowed. Each helper may only use the tools it
 needs, and WARDEN reviews risky actions (running programs, network calls) one by one. A link you
 paste is trusted for that one request only, read-only, and only for a limited time. Secrets such as
-API keys are never shown back to you or written to logs.
+API keys are never shown back to you or written to logs, and the web pages only answer requests
+addressed to your own computer.
 
 ### 4. Independent checking, not self-grading
 The builder never marks its own work as finished. LEDGER runs the tests itself and checks every one
@@ -56,20 +57,25 @@ and Groq is a fallback whose free-tier limits AETHER respects automatically. Run
 by built-in limits and a circuit breaker.
 
 ### Smaller conveniences
-- Ask **"any update?"** in the chat and get an instant status answer instead of a new job.
+- Ask **"any update?"** in the chat and get an instant status answer instead of a new job; a request
+  to build or change something is always built.
+- If you forget to list `- ` requirements, the chat reminds you, because they become the checks.
 - **Resume** or **Cancel** a request that got stuck, right from the chat.
-- See **the code FORGE wrote** and LEDGER's verdict inside the chat answer.
+- See **the code FORGE wrote** and LEDGER's verdict inside the chat answer, and on the dashboard which
+  checks were the builder's tests and which were LEDGER's own.
 - Web research tools for documentation sites, PyPI packages and GitHub, used politely
   (robots.txt, rate limits, caching).
 - The scheduler only starts work when the computer has enough CPU, memory and disk free.
-- Command line: `aether serve` (everything plus the web pages), `aether run` (helpers only),
+- Command line: `aether serve` (everything plus the web pages), `aether status` (what is happening
+  right now, in plain text), `aether run` (helpers only),
   `aether db upgrade` (database setup), `aether models reconcile-reservations` (tidy up after a crash).
 
 ## What it is not (yet)
 AETHER is a working foundation with one proven end-to-end flow, not a finished autonomous system.
 If research finds nothing to adopt, a request that lists your own `- ` requirements is built from
 those requirements (still reviewed, built and checked); a request without them can end "blocked". The Build page and its access token are meant for one person on their own computer.
-For the detailed, verified status see [dod-report.md](dod-report.md).
+For the detailed, verified status see [dod-report.md](dod-report.md); for tips on asking well see
+[writing-requests.md](writing-requests.md).
 
 ## Start it
 ```powershell
