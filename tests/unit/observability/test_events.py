@@ -259,6 +259,17 @@ PAYLOAD_EXAMPLES = {
         "model_count": 1,
         "max_concurrent_llm_requests": 2,
     },
+    "runtime.models_reloaded": {
+        "mock": False,
+        "providers": [{"name": "groq", "configured": True, "model_count": 3}],
+        "model_count": 3,
+        "max_concurrent_llm_requests": 2,
+    },
+    "settings.credentials_changed": {
+        "provider": "groq",
+        "fields_set": ["groq_api_key"],
+        "action": "updated",
+    },
     "provider.budget_exhausted": {
         "agent": "FORGE",
         "reason": "objective token budget",

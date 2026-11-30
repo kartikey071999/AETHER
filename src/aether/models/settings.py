@@ -1,5 +1,6 @@
 """Provider settings are independent of runtime configuration and never expose secrets."""
 
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -182,6 +183,36 @@ class ProviderSettings(BaseSettings):
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
     # Explicit suitability declaration; do not infer reasoning ability from a model's name.
     ollama_models: dict[str, list[ModelTier]] = Field(default_factory=dict)
+
+    @classmethod
+    def load(cls, data_dir: Path, *, base: "ProviderSettings | None" = None) -> "ProviderSettings":
+        from aether.settings_store import CredentialStore
+
+        return (base if base is not None else cls()).with_credentials(
+            CredentialStore(data_dir).load()
+        )
+
+    def with_credentials(self, values: dict[str, SecretStr]) -> "ProviderSettings":
+        # Preserve the already-validated noncredential settings and environment aliases.
+        return self.model_copy(
+            update={
+                name: value for name, value in values.items() if name in type(self).model_fields
+            }
+        )
+
+    @property
+    def llm_configured(self) -> bool:
+        from aether.settings_store import PROVIDER_FIELDS
+
+        return bool(
+            self.mock
+            or self.ollama_models
+            or any(
+                all(getattr(self, name) for name in fields)
+                for provider, fields in PROVIDER_FIELDS.items()
+                if provider != "github"
+            )
+        )
 
     @field_validator("model_budgets", mode="before")
     @classmethod

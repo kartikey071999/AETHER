@@ -1,5 +1,12 @@
 /* AETHER operations console. Dark first; every colour is a token so both themes stay in step. */
 
+.setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.setup-card, .setup-auth, .setup-banner { padding: 16px; }
+.setup-field { display: grid; gap: 6px; margin-block: 16px; }
+.setup-field input[type="password"] { width: 100%; }
+.setup-clear { display: flex; gap: 8px; align-items: center; }
+.setup-actions { display: flex; gap: 8px; }
+
 :root {
   color-scheme: dark;
   --bg: #0c0d0f;

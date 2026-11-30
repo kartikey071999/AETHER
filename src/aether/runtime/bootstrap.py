@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic import SecretStr
+
 from aether.agents.base import BaseAgent
 from aether.agents.factory import build_agents, runtime_agent_options
 from aether.communication.messages import AgentId
@@ -14,17 +16,20 @@ from aether.config import AetherSettings
 from aether.models import ModelProvider, ProviderSettings
 from aether.observability.logging import configure_logging
 from aether.observability.recorder import EventRecorder
+from aether.observability.redaction import register_secrets
 from aether.observability.retention import RetentionResult, apply_retention
 from aether.observability.spool import EventSpool, ReplayResult
 from aether.runtime.engine import Engine, EngineLimits, ResourceSnapshotter
 from aether.runtime.models import ModelServices, allowlist_hosts, build_model_services
 from aether.runtime.resource_monitor import ResourceMonitor
 from aether.runtime.scheduler import Scheduler, SchedulerPolicy
-from aether.runtime.security import SecurityServices, build_security_services
+from aether.runtime.security import SecurityServices, build_security_policy, build_security_services
 from aether.security.policy import SecuritySettings
+from aether.settings_store import CredentialStore
 from aether.skills import SkillRegistry, builtin_skills
 from aether.storage.database import Database
 from aether.storage.repositories.provider_usage import ProviderUsageRepository
+from aether.tools.web import WebSettings
 from aether.workflows.engine import WorkflowEngine
 
 _LOGGER = logging.getLogger("aether.error.runtime")
@@ -78,6 +83,9 @@ class Runtime:
     engine: Engine
     security: SecurityServices
     models: ModelServices | None = None
+    provider_base: ProviderSettings | None = None
+    web_settings: WebSettings = field(default_factory=WebSettings)
+    web_base: WebSettings = field(default_factory=WebSettings)
     workflows: WorkflowEngine | None = None
     spool_replay: ReplayResult | None = None
     retention: RetentionResult | None = None
@@ -160,7 +168,25 @@ def build_runtime(
     and ORCHESTR's pressure handling (tests pin host resources so load cannot change outcomes).
     """
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    provider_settings = provider_settings or ProviderSettings()
+    provider_base = provider_settings or ProviderSettings()
+    stored = CredentialStore(settings.data_dir).load()
+    provider_settings = provider_base.with_credentials(stored)
+    web_base = WebSettings()
+    web_settings = web_base.model_copy(
+        update={"github_token": stored.get("AETHER_WEB_GITHUB_TOKEN", web_base.github_token)}
+    )
+    register_secrets(
+        [
+            *stored.values(),
+            web_settings.github_token,
+            *(
+                value
+                for name in type(provider_settings).model_fields
+                if isinstance(value := getattr(provider_settings, name), SecretStr)
+            ),
+        ]
+    )
+    security_settings = security_settings or SecuritySettings()
     database = Database.from_settings(settings)
     recorder = EventRecorder(EventSpool(spool_path(settings)))
     # The only security services of the process; provider hosts join the allowlist before the
@@ -171,6 +197,7 @@ def build_runtime(
         recorder,
         security_settings=security_settings,
         extra_hosts=allowlist_hosts(provider_settings),
+        web_settings=web_settings,
     )
     models = build_model_services(
         provider_settings,
@@ -179,6 +206,14 @@ def build_runtime(
         ProviderUsageRepository(database.sessions),
         recorder,
         providers=model_providers,
+    )
+    models.update_hosts = lambda hosts: security.replace_policy(
+        build_security_policy(
+            settings,
+            security_settings=security_settings,
+            extra_hosts=hosts,
+            web_settings=web_settings,
+        )
     )
     limits = engine_limits or EngineLimits.from_settings(settings)
     scheduler_policy = SchedulerPolicy(
@@ -217,5 +252,8 @@ def build_runtime(
         engine=engine,
         security=security,
         models=models,
+        provider_base=provider_base,
+        web_settings=web_settings,
+        web_base=web_base,
         workflows=workflows,
     )

@@ -363,5 +363,9 @@ class ModelRouter:
             return None
 
     async def aclose(self) -> None:
-        for provider in self.providers:
-            await provider.aclose()
+        results = await asyncio.gather(
+            *(provider.aclose() for provider in self.providers), return_exceptions=True
+        )
+        errors = [result for result in results if isinstance(result, Exception)]
+        if errors:
+            raise ExceptionGroup("Provider shutdown failed", errors)
