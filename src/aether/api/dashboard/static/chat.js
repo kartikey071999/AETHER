@@ -71,13 +71,15 @@
         const fresh = parsed.getElementById("chat-log");
         const current = log();
         if (fresh && current && fresh.outerHTML !== current.outerHTML) {
-          // Keep any activity panel the user opened or closed in the same state.
-          const opened = Array.from(current.querySelectorAll("details.activity")).map((d) => d.open);
+          // Keep any activity or code panel the user opened or closed in the same state.
+          const opened = new Map(
+            Array.from(current.querySelectorAll("details[data-key]")).map((d) => [d.dataset.key, d.open]),
+          );
           const nearEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
           const adopted = document.importNode(fresh, true);
-          adopted.querySelectorAll("details.activity").forEach((d, index) => {
-            if (index < opened.length) {
-              d.open = opened[index];
+          adopted.querySelectorAll("details[data-key]").forEach((d) => {
+            if (opened.has(d.dataset.key)) {
+              d.open = opened.get(d.dataset.key);
             }
           });
           current.replaceWith(adopted);

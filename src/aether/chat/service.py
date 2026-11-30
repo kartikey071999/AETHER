@@ -5,14 +5,17 @@ channel) to ORCHESTR, exactly like ``POST /objectives``. The thread view joins e
 its objective, the agents' tasks, a readable activity timeline and MUSE's final answer.
 """
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aether.chat.code import read_reported_files, workspace_id
 from aether.chat.intake import is_status_question, parse_message
 from aether.communication.bus import MessageBus
 from aether.communication.contracts import (
@@ -21,14 +24,17 @@ from aether.communication.contracts import (
     ObjectiveUpdatePayload,
     build_message,
 )
-from aether.communication.messages import AgentId
+from aether.communication.messages import AgentId, MessageType
 from aether.storage.models import (
     ChatMessageRecord,
     EventRecord,
     InteractionDirection,
     InteractionRecord,
+    MessageRecord,
     ObjectiveRecord,
+    RunStatus,
     TaskRecord,
+    TestRunRecord,
 )
 
 TIMELINE_LIMIT = 80
@@ -72,10 +78,12 @@ class ChatService:
         sessions: async_sessionmaker[AsyncSession],
         bus: MessageBus,
         *,
+        workspace_dir: Path | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.sessions = sessions
         self.bus = bus
+        self.workspace_dir = workspace_dir
         self.clock = clock
 
     async def post(self, text: str, thread_id: UUID | None = None) -> dict[str, Any]:
@@ -329,7 +337,64 @@ class ChatService:
         view["answer"] = (
             {"text": answer.summary, "at": answer.occurred_at} if answer is not None else None
         )
+        view["code"] = await self._code(session, tasks)
         return view
+
+    async def _code(self, session: AsyncSession, tasks: list[TaskRecord]) -> dict[str, Any] | None:
+        """The files FORGE's latest successful attempt reported, with LEDGER's verdict."""
+        if self.workspace_dir is None:
+            return None
+        forge = {task.id for task in tasks if task.assigned_agent == "FORGE"}
+        if not forge:
+            return None
+        results = await session.scalars(
+            select(MessageRecord)
+            .where(
+                MessageRecord.message_type == MessageType.EXECUTION_RESULT.value,
+                MessageRecord.source_agent == AgentId.FORGE.value,
+                MessageRecord.task_id.in_(forge),
+            )
+            .order_by(MessageRecord.timestamp.desc(), MessageRecord.id)
+        )
+        latest = next(
+            (
+                row
+                for row in results
+                if (row.payload or {}).get("status") == RunStatus.SUCCEEDED.value
+            ),
+            None,
+        )
+        if latest is None or latest.task_id is None:
+            return None
+        payload = latest.payload or {}
+        outputs = payload.get("outputs")
+        workspace = workspace_id(
+            outputs.get("workspace") if isinstance(outputs, dict) else None, latest.task_id
+        )
+        reported = payload.get("artifacts")
+        if workspace is None or not isinstance(reported, list):
+            return None
+        shown = await asyncio.to_thread(
+            read_reported_files, self.workspace_dir, workspace, reported
+        )
+        run = await session.scalar(
+            select(TestRunRecord)
+            .where(TestRunRecord.task_id == latest.task_id)
+            .order_by(TestRunRecord.started_at.desc())
+            .limit(1)
+        )
+        shown["verdict"] = (
+            {
+                "verdict": run.verdict,
+                "status": run.status,
+                "passed": run.passed,
+                "failed": run.failed,
+                "errors": run.errors,
+            }
+            if run is not None
+            else None
+        )
+        return shown if shown["files"] else None
 
     @staticmethod
     async def _objective_for(session: AsyncSession, correlation_id: UUID) -> ObjectiveRecord | None:
