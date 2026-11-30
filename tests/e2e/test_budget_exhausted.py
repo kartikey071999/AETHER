@@ -136,6 +136,8 @@ async def test_nothing_adoptable_escalates_once_within_the_requirement_wait(
 ) -> None:
     # SCOUT's no-model path cannot adopt anything: FORGE must not stay pending forever.
     monkeypatch.setattr(scout_workflow, "conventional_fallback", lambda *args: None)
+    # Without explicit user criteria no user-specified requirement replaces the adoption (T-082).
+    monkeypatch.setattr(scout_workflow, "explicit_user_criteria", lambda objective: [])
     scenario = CapabilityScenario(
         scenario_settings(tmp_path),
         model_providers=[ExhaustedProvider()],

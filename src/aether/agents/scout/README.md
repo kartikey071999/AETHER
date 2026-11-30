@@ -76,6 +76,22 @@ any adopted requirement. Repeated discoveries merge unreviewed metadata, but
 never overwrite proposed or later lifecycle states, including verified entries.
 Legacy finding-scoped rows are reused; historical duplicates are not deleted.
 
+When consolidation adopts nothing and research is over (no ROGUE follow-up is sent
+for this finding, no live SCOUT task or ROGUE task admitted for the objective lacks a
+finding, no other finding awaits consolidation and no research request is unhandled),
+an active objective the **user** created (`created_by == "MUSE"`,
+not agent-generated) with explicit completion criteria still gets one requirement:
+`User-specified: <objective title>`, whose acceptance criteria are the user's own and
+whose description is marked USER-SPECIFIED, cites every finding considered by id
+(never by untrusted text) and states low confidence and its limits. It has no
+`source_finding_id`, promotes no roadmap candidate and leaves the finding's decision
+unchanged, but is submitted to LEDGER, approved and announced in
+`research.consolidated` exactly like an adopted one, so WARDEN review, the FORGE
+build and LEDGER verification still apply. Its id is derived from the objective, so
+redelivery and later rounds never create a second one; a later adoptable finding is
+rejected as "already adopted". Agent-generated objectives and objectives with no or
+only ORCHESTR's default criteria never get one.
+
 State, audit events and outgoing messages commit atomically through existing
 repositories and savepoint-bound sessions (SQLite or PostgreSQL). Stable message
 IDs and task keys prevent duplicate research work and consolidation on redelivery.

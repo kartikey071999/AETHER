@@ -46,6 +46,7 @@ from aether.communication.messages import AgentId, AgentMessage, MessageType
 from aether.security.untrusted import UntrustedContent
 from aether.storage.models import (
     CapabilityStatus,
+    EventRecord,
     FindingClassification,
     FindingStatus,
     MessageRecord,
@@ -780,6 +781,190 @@ def decide(finding: ResearchFindingRecord, evidence: list[EvidenceItem]) -> Find
     return FindingDecision(finding_id=finding.id, decision=decision, rationale=rationale)
 
 
+USER_REQUIREMENT_PREFIX = "User-specified: "
+USER_REQUIREMENT_RATIONALE = (
+    "No research finding was adopted; this requirement is derived from the user's own request "
+    "and explicit completion criteria. WARDEN review, FORGE build and LEDGER verification apply."
+)
+_MAX_CITED_FINDINGS = 20
+
+
+def explicit_user_criteria(objective: ObjectiveRecord) -> list[str]:
+    """The completion criteria the user wrote for a user-created objective, else ``[]``.
+
+    Agent-generated objectives and objectives that only carry ORCHESTR's default criteria
+    (the user gave none) do not qualify.
+    """
+    from aether.agents.orchestr.planner import DEFAULT_CRITERIA
+
+    if objective.created_by != AgentId.MUSE.value or objective.generated_by_agent:
+        return []
+    criteria = [
+        item.strip()
+        for item in objective.completion_criteria or []
+        if isinstance(item, str) and item.strip()
+    ]
+    if tuple(criteria) in set(DEFAULT_CRITERIA.values()):
+        return []
+    return criteria
+
+
+def user_requirement_id(objective_id: UUID) -> UUID:
+    """At most one user-specified requirement per objective, whatever the redelivery."""
+    return uuid5(objective_id, "user-specified-requirement")
+
+
+# Task states that still progress on their own (blocked/failed work needs outside action).
+_LIVE_RESEARCH_STATES = (
+    TaskStatus.PENDING,
+    TaskStatus.READY,
+    TaskStatus.SCHEDULED,
+    TaskStatus.RUNNING,
+    TaskStatus.WAITING_FOR_APPROVAL,
+    TaskStatus.WAITING_FOR_VERIFICATION,
+    TaskStatus.PAUSED,
+    TaskStatus.RETRYING,
+)
+_UNHANDLED_MESSAGES = ("pending", "delivered", "processing")
+
+
+async def research_pending(ctx: AgentContext, objective_id: UUID, finding_id: UUID) -> bool:
+    """Whether research for the objective may still yield a finding besides ``finding_id``.
+
+    Research is not over while SCOUT has a live task without a finding (ORCHESTR's
+    consolidation step depends on both planned research steps), a ROGUE task SCOUT's
+    follow-ups admitted is live without a finding, another finding awaits consolidation, or a
+    research request is unhandled. Then nothing may pre-empt an adoption still to come.
+    """
+    queue = work_queue(ctx, AgentId.SCOUT)
+    live = [
+        task.id
+        for task in await queue.open_tasks(
+            objective_id=objective_id, states=_LIVE_RESEARCH_STATES, limit=MAX_LIMIT
+        )
+    ]
+    async with ctx.sessions() as session:
+        # ROGUE's queue is not SCOUT's to list; its admissions are audited, and task_ref
+        # (identity and state only) is open to every agent.
+        admitted = list(
+            await session.scalars(
+                select(EventRecord.aggregate_id).where(
+                    EventRecord.event_type == "task.created",
+                    EventRecord.actor == AgentId.ROGUE.value,
+                    EventRecord.objective_id == objective_id,
+                )
+            )
+        )
+    for task_id in admitted:
+        ref = await queue.task_ref(task_id)
+        if ref is not None and ref.state in _LIVE_RESEARCH_STATES:
+            live.append(task_id)
+    async with ctx.sessions() as session:
+        reported = (
+            set(
+                await session.scalars(
+                    select(ResearchFindingRecord.task_id).where(
+                        ResearchFindingRecord.task_id.in_(live)
+                    )
+                )
+            )
+            if live
+            else set()
+        )
+        unconsolidated = await session.scalar(
+            select(ResearchFindingRecord.id)
+            .where(
+                ResearchFindingRecord.objective_id == objective_id,
+                ResearchFindingRecord.id != finding_id,
+                ResearchFindingRecord.status == FindingStatus.SUBMITTED.value,
+            )
+            .limit(1)
+        )
+        unhandled = await session.scalar(
+            select(MessageRecord.id)
+            .where(
+                MessageRecord.objective_id == objective_id,
+                MessageRecord.target_agent.in_([AgentId.SCOUT.value, AgentId.ROGUE.value]),
+                MessageRecord.message_type == MessageType.RESEARCH_REQUEST.value,
+                MessageRecord.status.in_(_UNHANDLED_MESSAGES),
+            )
+            .limit(1)
+        )
+    return bool(set(live) - reported) or unconsolidated is not None or unhandled is not None
+
+
+async def _open_scout_requirement(ctx: AgentContext, objective_id: UUID | None) -> UUID | None:
+    async with ctx.sessions() as session:
+        return await session.scalar(
+            select(RequirementRecord.id)
+            .where(
+                RequirementRecord.objective_id == objective_id,
+                RequirementRecord.created_by == AgentId.SCOUT.value,
+                RequirementRecord.requirement_type == RequirementType.CAPABILITY.value,
+                RequirementRecord.status.in_(_OPEN_REQUIREMENTS),
+            )
+            .limit(1)
+        )
+
+
+async def user_requirement_description(
+    objective: ObjectiveRecord,
+    criteria: list[str],
+    finding: ResearchFindingRecord,
+    decision: FindingDecision,
+    ctx: AgentContext,
+) -> str:
+    """The user's request and criteria, citing (by id, never by untrusted text) every finding."""
+    async with ctx.sessions() as session:
+        considered = list(
+            await session.scalars(
+                select(ResearchFindingRecord)
+                .where(ResearchFindingRecord.objective_id == objective.id)
+                .order_by(ResearchFindingRecord.created_at, ResearchFindingRecord.id)
+                .limit(_MAX_CITED_FINDINGS)
+            )
+        )
+    if finding.id not in {row.id for row in considered}:
+        considered.append(finding)
+    cited = [
+        f"- {row.agent} finding {row.id}: "
+        + (
+            f"{decision.decision.value} ({decision.rationale})"
+            if row.id == finding.id
+            else str(row.status)
+        )
+        + f", confidence {row.confidence:.2f}"
+        for row in considered
+    ]
+    best = max(row.confidence for row in considered)
+    return "\n".join(
+        [
+            (
+                "USER-SPECIFIED requirement: research adopted no approach, so this requirement "
+                "is derived from the user's own request and completion criteria."
+            ),
+            "",
+            f"Request: {objective.title}",
+            *([objective.description.strip()] if objective.description.strip() else []),
+            "",
+            "Completion criteria (from the user):",
+            *(f"- {item}" for item in criteria),
+            "",
+            "Research findings considered (none adopted):",
+            *cited,
+            "",
+            (
+                f"Confidence: low. No finding was adopted (highest research confidence "
+                f"{best:.2f}); no evidence validates a specific approach."
+            ),
+            (
+                "Limits: the implementation approach is unvalidated. WARDEN review, the FORGE "
+                "build and LEDGER verification against the criteria above decide whether it is fit."
+            ),
+        ]
+    )
+
+
 async def consolidate(
     message: AgentMessage,
     payload: ResearchFindingPayload,
@@ -839,17 +1024,7 @@ async def consolidate(
                 rationale="An owning objective is required before creating requirements",
             )
         if decision.decision is ConsolidationDecision.ADOPT:
-            async with transaction.sessions() as session:
-                adopted = await session.scalar(
-                    select(RequirementRecord.id)
-                    .where(
-                        RequirementRecord.objective_id == finding.objective_id,
-                        RequirementRecord.created_by == AgentId.SCOUT.value,
-                        RequirementRecord.requirement_type == RequirementType.CAPABILITY.value,
-                        RequirementRecord.status.in_(_OPEN_REQUIREMENTS),
-                    )
-                    .limit(1)
-                )
+            adopted = await _open_scout_requirement(transaction, finding.objective_id)
             if adopted is not None:
                 # One adopted approach per objective; later rounds must not fork the work.
                 decision = FindingDecision(
@@ -862,7 +1037,10 @@ async def consolidate(
                 )
         requirement_ids: list[UUID] = []
         requirement_title = ""
+        requirement_rationale = decision.rationale
+        requirement_source: UUID | None = finding.id
         criteria: list[str] = []
+        follow_up_sent = False
         if decision.decision is ConsolidationDecision.ADOPT:
             candidate = next(
                 CandidateApproach.model_validate(item)
@@ -953,10 +1131,72 @@ async def consolidate(
                     suffix="follow-up:ROGUE",
                     correlation_id=message.correlation_id,
                 )
+                follow_up_sent = True
+        user_criteria = (
+            explicit_user_criteria(objective)
+            if objective is not None and objective_active and not follow_up_sent
+            else []
+        )
+        if (
+            not requirement_ids
+            and objective is not None
+            and user_criteria
+            and await _open_scout_requirement(transaction, objective.id) is None
+            and not await research_pending(transaction, objective.id, finding.id)
+        ):
+            # Research ends without adopting anything: a user request with explicit criteria
+            # still gets one requirement (built, reviewed and verified like an adopted one).
+            requirement_id = user_requirement_id(objective.id)
+            async with transaction.sessions() as session:
+                exists = await session.get(RequirementRecord, requirement_id) is not None
+            if not exists:
+                criteria = user_criteria
+                requirement_title = f"{USER_REQUIREMENT_PREFIX}{objective.title}"[:200]
+                requirement_rationale = USER_REQUIREMENT_RATIONALE
+                requirement_source = None
+                description = await user_requirement_description(
+                    objective, criteria, finding, decision, transaction
+                )
+                await RequirementRepository(transaction.sessions).create(
+                    objective_id=objective.id,
+                    task_id=finding.task_id,
+                    title=requirement_title,
+                    description=description,
+                    requirement_type=RequirementType.CAPABILITY.value,
+                    created_by=AgentId.SCOUT.value,
+                    acceptance_criteria=criteria,
+                    security_review_required=True,
+                    correlation_id=message.correlation_id,
+                    requirement_id=requirement_id,
+                )
+                requirement_ids.append(requirement_id)
+                await publish(
+                    AgentId.SCOUT,
+                    AgentId.LEDGER,
+                    RequirementSubmitPayload(
+                        requirement_id=requirement_id,
+                        objective_id=objective.id,
+                        task_id=finding.task_id,
+                        title=requirement_title,
+                        description=description,
+                        requirement_type=RequirementType.CAPABILITY,
+                        acceptance_criteria=criteria,
+                        security_review_required=True,
+                        rationale=requirement_rationale,
+                    ),
+                    transaction,
+                    key=finding.id,
+                    suffix="requirement:LEDGER",
+                    correlation_id=message.correlation_id,
+                )
         capabilities = CapabilityRepository(transaction.sessions)
         for item in finding.candidate_approaches[: limits.top_k]:
             candidate = CandidateApproach.model_validate(item)
-            adopted = bool(requirement_ids) and candidate.name == finding.recommendation
+            adopted = (
+                decision.decision is ConsolidationDecision.ADOPT
+                and bool(requirement_ids)
+                and candidate.name == finding.recommendation
+            )
             capability = await capabilities.record_discovery(
                 name=candidate.name,
                 actor=AgentId.SCOUT.value,
@@ -983,8 +1223,9 @@ async def consolidate(
                     correlation_id=message.correlation_id,
                 )
         if requirement_ids:
-            # SCOUT evaluated the evidence and adopted the approach: the requirement is approved
-            # for implementation (operations still need WARDEN; completion needs LEDGER).
+            # SCOUT evaluated the evidence (or the user's own request and criteria): the
+            # requirement is approved for implementation (operations still need WARDEN;
+            # completion needs LEDGER).
             for target in (AgentId.LEDGER, AgentId.ORCHESTR):
                 await publish(
                     AgentId.SCOUT,
@@ -995,10 +1236,10 @@ async def consolidate(
                         title=requirement_title,
                         requirement_type=RequirementType.CAPABILITY,
                         acceptance_criteria=criteria,
-                        source_finding_id=finding.id,
+                        source_finding_id=requirement_source,
                         security_review_required=True,
                         outcome=EvaluationOutcome.APPROVED,
-                        rationale=decision.rationale,
+                        rationale=requirement_rationale,
                     ),
                     transaction,
                     key=finding.id,
@@ -1031,7 +1272,12 @@ async def consolidate(
                 target,
                 ResearchConsolidatedPayload(
                     objective_id=finding.objective_id,
-                    summary=decision.rationale,
+                    summary=(
+                        f"{decision.rationale}; user-specified requirement {requirement_ids[0]} "
+                        "created from the user's request and completion criteria"
+                        if requirement_ids and requirement_source is None
+                        else decision.rationale
+                    ),
                     decisions=[decision],
                     requirement_ids=requirement_ids,
                 ),
