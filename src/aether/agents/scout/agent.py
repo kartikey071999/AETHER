@@ -41,7 +41,7 @@ from aether.models.contracts import ModelTier
 from aether.security import DecisionOutcome
 from aether.security.untrusted import UntrustedContent
 from aether.skills.base import SkillContext, SkillError, execute_skill
-from aether.skills.builtin import Structured, StructuredOutput
+from aether.skills.builtin import STRUCTURED_MAX_TIMEOUT_SECONDS, Structured, StructuredOutput
 from aether.storage.models import (
     MessageRecord,
     ObjectiveRecord,
@@ -443,6 +443,8 @@ class ScoutAgent(BaseAgent):
             "tier": ModelTier.LIGHT,
             "max_tokens": 2048,
             "max_tokens_cap": 8192,
+            # Provider retries/fall-through can take long; allow up to the provider ceiling.
+            "timeout_seconds": STRUCTURED_MAX_TIMEOUT_SECONDS,
         }
         # The skill stamps ModelCallContext(task_id, objective_id) on the call from this context.
         skill_ctx = SkillContext(

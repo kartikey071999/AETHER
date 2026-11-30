@@ -159,3 +159,27 @@ async def test_skill_timeout_yields_none(context, objective_id, caplog, monkeypa
     assert fallback_reasons(caplog) == ["TimeoutError"]
     (event,) = await skill_events(ctx)
     assert event.payload["status"] == "failed"
+
+
+class RecordingSkills(AgentSkills):
+    __slots__ = ("inputs",)
+
+    def __init__(self, agent_id):
+        super().__init__(agent_id, SkillRegistry(builtin_skills()))
+        self.inputs = []
+
+    async def run(self, name, inputs, ctx):
+        self.inputs.append((name, dict(inputs)))
+        return await super().run(name, inputs, ctx)
+
+
+async def test_research_calls_allow_the_provider_timeout_ceiling(context, objective_id, models):
+    # Provider retries/fall-through may exceed the skill's 120 s default; SCOUT allows 600 s.
+    facade, _ = models(AgentId.SCOUT, [REPLY])
+    skills = RecordingSkills(AgentId.SCOUT)
+    ctx = replace(context, models=facade, skills=skills)
+
+    assert await ScoutAgent().complete_json(CritiqueDraft, "i", "d", work(objective_id), ctx)
+    assert [(name, inputs["timeout_seconds"]) for name, inputs in skills.inputs] == [
+        ("llm.structured", 600.0)
+    ]
