@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from runtime_helpers import FakeMonitor, StubAgent, event_counts, get_task, make_task, wait_until
 from sqlalchemy import select
@@ -34,12 +35,17 @@ def build_engine(sessions, agents, **limits) -> Engine:
     )
 
 
-def assign_message(**overrides) -> AgentMessage:
+def assign_message(title: str = "work", **overrides) -> AgentMessage:
     values = {
         "source_agent": AgentId.ORCHESTR,
         "target_agent": AgentId.FORGE,
         "message_type": MessageType.TASK_ASSIGN,
-        "payload": {},
+        "payload": {
+            "task_id": str(uuid4()),
+            "objective_id": str(uuid4()),
+            "title": title,
+            "assigned_agent": AgentId.FORGE.value,
+        },
     }
     values.update(overrides)
     return AgentMessage(**values)
@@ -245,13 +251,13 @@ async def test_unaccepted_message_types_fail_with_structured_error(sessions) -> 
 async def test_handler_errors_mark_message_failed_without_stopping_the_loop(sessions) -> None:
     class Flaky(StubAgent):
         async def handle_message(self, message, ctx) -> None:
-            if message.payload.get("explode"):
+            if message.payload["title"] == "explode":
                 raise RuntimeError("handler broke")
             await super().handle_message(message, ctx)
 
     agent = Flaky()
     engine = build_engine(sessions, [agent])
-    broken = assign_message(payload={"explode": True})
+    broken = assign_message("explode")
     fine = assign_message()
     await engine.bus.publish(broken)
     await engine.bus.publish(fine)
