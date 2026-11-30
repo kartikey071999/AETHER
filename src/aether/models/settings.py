@@ -183,6 +183,8 @@ class ProviderSettings(BaseSettings):
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
     # Explicit suitability declaration; do not infer reasoning ability from a model's name.
     ollama_models: dict[str, list[ModelTier]] = Field(default_factory=dict)
+    # Release budget reservations left unsettled by an interrupted call when the runtime starts.
+    reconcile_reservations_on_startup: bool = False
 
     @classmethod
     def load(cls, data_dir: Path, *, base: "ProviderSettings | None" = None) -> "ProviderSettings":
