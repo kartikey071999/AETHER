@@ -22,6 +22,7 @@ _NOT_FILE = "not shown: not a regular file"
 _LINKED = "not shown: linked file"
 _BINARY = "not shown: binary file"
 _UNREADABLE = "not shown: the file could not be read"
+_CHANGED = "not shown: the file changed while it was being read"
 
 
 class Refused(Exception):
@@ -113,8 +114,16 @@ def _is_inside(path: Path, base: Path) -> bool:
 
 
 def _load(path: Path, entry: dict[str, Any]) -> None:
-    with path.open("rb") as handle:
+    before = os.lstat(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise Refused(_LINKED if stat.S_ISLNK(before.st_mode) else _NOT_FILE)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
         info = os.fstat(handle.fileno())
+        # The path may have been swapped (e.g. for a link out of the workspace) after it was
+        # checked; only read the very file that was checked.
+        if (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino):
+            raise Refused(_CHANGED)
         if not stat.S_ISREG(info.st_mode):
             raise Refused(_NOT_FILE)
         if info.st_nlink > 1:
