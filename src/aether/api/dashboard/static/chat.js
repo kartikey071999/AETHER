@@ -134,7 +134,8 @@
       const queued = await response.json();
       textarea.value = "";
       showTokenField(false);
-      status.textContent = "Queued. ORCHESTR is planning…";
+      status.textContent =
+        queued.status === "answered" ? "Answered." : "Queued. ORCHESTR is planning…";
       if (currentThread() !== queued.thread_id) {
         history.replaceState(null, "", `/dashboard/chat?thread=${encodeURIComponent(queued.thread_id)}`);
       }

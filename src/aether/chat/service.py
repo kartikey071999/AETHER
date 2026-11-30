@@ -6,14 +6,14 @@ its objective, the agents' tasks, a readable activity timeline and MUSE's final 
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aether.chat.intake import parse_message
+from aether.chat.intake import is_status_question, parse_message
 from aether.communication.bus import MessageBus
 from aether.communication.contracts import ObjectiveCreatePayload, build_message
 from aether.communication.messages import AgentId
@@ -59,8 +59,10 @@ class ChatService:
         self.clock = clock
 
     async def post(self, text: str, thread_id: UUID | None = None) -> dict[str, Any]:
-        request = parse_message(text)
         thread_id = thread_id or uuid4()
+        if is_status_question(text):
+            return await self._answer_status(text, thread_id)
+        request = parse_message(text)
         payload = ObjectiveCreatePayload(
             title=request.title,
             description=request.description,
@@ -90,6 +92,57 @@ class ChatService:
             "criteria": request.criteria,
             "reference_urls": request.reference_urls,
             "status": "queued",
+        }
+
+    async def _answer_status(self, text: str, thread_id: UUID) -> dict[str, Any]:
+        """Answer "any update?" from the thread's own objectives instead of building something."""
+        async with self.sessions() as session, session.begin():
+            earlier = list(
+                await session.scalars(
+                    select(ChatMessageRecord)
+                    .where(
+                        ChatMessageRecord.thread_id == thread_id,
+                        ChatMessageRecord.correlation_id.is_not(None),
+                    )
+                    .order_by(ChatMessageRecord.created_at)
+                )
+            )
+            lines = []
+            for turn in earlier[-5:]:
+                objective = await self._objective_for(session, turn.correlation_id)  # type: ignore[arg-type]
+                if objective is None:
+                    lines.append(f"- {turn.text[:80]}: queued for ORCHESTR")
+                    continue
+                tasks = list(
+                    await session.scalars(
+                        select(TaskRecord).where(TaskRecord.objective_id == objective.id)
+                    )
+                )
+                lines.append(f"- {objective.title[:100]}: {objective.status}. {progress(tasks)}")
+            reply = (
+                "Here is where things stand:\n" + "\n".join(lines)
+                if lines
+                else "Nothing is being built in this conversation yet. Tell me what to build."
+            )
+            now = self.clock()
+            question = ChatMessageRecord(
+                thread_id=thread_id, role="user", text=text.strip(), created_at=now
+            )
+            answer = ChatMessageRecord(
+                thread_id=thread_id,
+                role="aether",
+                text=reply,
+                # Strictly after the question so the thread always reads in order.
+                created_at=now + timedelta(microseconds=1),
+            )
+            session.add_all([question, answer])
+            await session.flush()
+            turn_id = question.id
+        return {
+            "thread_id": thread_id,
+            "message_id": turn_id,
+            "status": "answered",
+            "answer": reply,
         }
 
     async def threads(self, limit: int = 30) -> list[dict[str, Any]]:
@@ -133,6 +186,8 @@ class ChatService:
             "objective": None,
         }
         if turn.role != "user" or turn.correlation_id is None:
+            # A reply, or a question AETHER answered straight away: nothing is being built.
+            view["status"] = "answered"
             return view
         objective = await self._objective_for(session, turn.correlation_id)
         if objective is None:
@@ -199,6 +254,34 @@ class ChatService:
             .limit(1)
         )
         return await session.get(ObjectiveRecord, objective_id) if objective_id else None
+
+
+_STATE_WORDS = {
+    "completed": "done",
+    "running": "working now",
+    "ready": "about to start",
+    "scheduled": "about to start",
+    "pending": "waiting for earlier steps",
+    "waiting_for_approval": "waiting for WARDEN's approval",
+    "waiting_for_verification": "waiting for LEDGER",
+    "blocked": "blocked",
+    "failed": "failed",
+    "cancelled": "cancelled",
+}
+
+
+def progress(tasks: list[TaskRecord]) -> str:
+    """One sentence per agent: the state of its most recent step."""
+    latest: dict[str, TaskRecord] = {}
+    for task in sorted(tasks, key=lambda item: item.created_at):
+        latest[str(task.assigned_agent or "ORCHESTR")] = task
+    if not latest:
+        return "ORCHESTR is planning the work."
+    done = sum(1 for task in tasks if task.state == "completed")
+    parts = [
+        f"{agent} {_STATE_WORDS.get(task.state, task.state)}" for agent, task in latest.items()
+    ]
+    return f"{done} of {len(tasks)} steps done; " + ", ".join(parts) + "."
 
 
 def _visible(event_type: str) -> bool:

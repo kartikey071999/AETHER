@@ -171,6 +171,14 @@ def _work(turn: dict[str, Any], now: datetime) -> str:
     )
 
 
+def _reply(turn: dict[str, Any], now: datetime) -> str:
+    return (
+        '<article class="turn turn-aether s-answered"><div class="answer">'
+        f'<div class="answer-head">AETHER &middot; {when(turn.get("created_at"), now)}</div>'
+        f"{rich_text(str(turn.get('text') or ''))}</div></article>"
+    )
+
+
 def chat_log(thread: dict[str, Any] | None, now: datetime) -> str:
     if not thread or not thread.get("turns"):
         return (
@@ -190,10 +198,13 @@ def chat_log(thread: dict[str, Any] | None, now: datetime) -> str:
     )
     parts = []
     for turn in turns:
-        if turn.get("role") != "user":
-            continue
-        parts.append(_request(turn, now))
-        parts.append(_work(turn, now))
+        if turn.get("role") == "aether":
+            parts.append(_reply(turn, now))
+        elif turn.get("status") == "answered":
+            parts.append(_request(turn, now))
+        else:
+            parts.append(_request(turn, now))
+            parts.append(_work(turn, now))
     return (
         f'<div id="chat-log" class="chat-log" data-live="{1 if live else 0}"'
         f' data-thread="{esc(thread.get("thread_id"))}">{"".join(parts)}</div>'

@@ -86,3 +86,22 @@ def parse_message(text: str) -> ChatRequest:
         title = _shorten(f"Build what the documentation at {hosts} describes")
     description = "Capability requested in chat.\n\n" + text
     return ChatRequest(title=title, description=description, criteria=criteria, reference_urls=urls)
+
+
+_STATUS = re.compile(
+    r"\b(status|update|progress|still working|done yet|finished|eta|how(?:'s| is) it going|"
+    r"what(?:'s| is) happening|any news)\b",
+    re.IGNORECASE,
+)
+_BUILD = re.compile(
+    r"\b(build|create|add|implement|make|write|develop|generate|design|fix|support)\b",
+    re.IGNORECASE,
+)
+
+
+def is_status_question(text: str) -> bool:
+    """A short progress question ("any update?") is answered, never turned into an objective."""
+    text = text.strip()
+    if len(text) > 240 or extract_urls(text) or _BULLET.search(text):
+        return False
+    return bool(_STATUS.search(text)) and not _BUILD.search(text)

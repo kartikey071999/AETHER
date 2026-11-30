@@ -150,3 +150,32 @@ def test_serve_generates_a_token_only_when_none_is_configured(tmp_path) -> None:
     same, generated = serve_settings(configured)
     assert not generated and same.api_token.get_secret_value() == "kept-private-value"
     assert build_parser().parse_args(["serve"]).command == "serve"
+
+
+def test_a_status_question_is_answered_not_built(client, admin_headers) -> None:
+    queued = client.post("/chat/messages", headers=admin_headers, json={"text": TEXT}).json()
+    client.portal.call(develop, client, UUID(queued["correlation_id"]))
+    before = len(client.portal.call(published, client))
+    answer = client.post(
+        "/chat/messages",
+        headers=admin_headers,
+        json={
+            "text": "r u still working on it, what is the update ?",
+            "thread_id": queued["thread_id"],
+        },
+    ).json()
+    assert answer["status"] == "answered" and "Add a word count capability" in answer["answer"]
+    assert len(client.portal.call(published, client)) == before  # no new objective
+    thread = client.get(f"/chat/threads/{queued['thread_id']}").json()
+    assert [turn["role"] for turn in thread["turns"]] == ["user", "user", "aether"]
+    html = client.get("/dashboard/chat/log", params={"thread": queued["thread_id"]}).text
+    assert "Here is where things stand" in html
+
+
+def test_status_questions_are_told_apart_from_requests() -> None:
+    from aether.chat.intake import is_status_question
+
+    assert is_status_question("any update?") and is_status_question("is it done yet")
+    assert not is_status_question("Build a status page")
+    assert not is_status_question("Add a progress bar to the uploader")
+    assert not is_status_question("what is the status of https://example.org/page")
