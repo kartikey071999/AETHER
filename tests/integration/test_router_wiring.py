@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -627,6 +628,66 @@ def test_models_test_fails_cleanly_when_nothing_is_configured(
 def test_models_test_rejects_tier_none() -> None:
     with pytest.raises(SystemExit):
         cli.main(["models", "test", "--tier", "none"])
+
+
+def test_reconcile_reservations_dry_run_then_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sqlite_schema import sqlite_url
+
+    from aether.storage.database import Database
+    from aether.storage.repositories.provider_usage import ProviderUsageRepository
+
+    _cli_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("AETHER_PROVIDER_MOCK", "0")
+    request = CompletionRequest(
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=5,
+        model="openai/gpt-oss-20b",
+    )
+    settings = ProviderSettings(_env_file=None, budgets={"groq": {"max_concurrent_requests": 10}})
+
+    async def seed() -> str:
+        database = Database(sqlite_url(tmp_path / "cli.db"))
+        try:
+            usage = ProviderUsageRepository(database.sessions)
+            guard = BudgetGuard(
+                usage, settings, clock=lambda: datetime.now(UTC) - timedelta(hours=2)
+            )
+            return str((await guard.reserve("groq", request)).id)
+        finally:
+            await database.close()
+
+    async def statuses() -> list[str]:
+        database = Database(sqlite_url(tmp_path / "cli.db"))
+        try:
+            async with database.sessions() as session:
+                return [row.status for row in await session.scalars(select(ProviderUsageRecord))]
+        finally:
+            await database.close()
+
+    reservation_id = asyncio.run(seed())
+
+    cli.main(["models", "reconcile-reservations", "--dry-run"])
+    listed = capsys.readouterr().out
+    assert reservation_id in listed and "Dry run: 1 stale reservation(s)" in listed
+    assert asyncio.run(statuses()) == ["reserved"]
+
+    cli.main(["models", "reconcile-reservations"])
+    assert "Released 1 stale reservation(s)" in capsys.readouterr().out
+    assert asyncio.run(statuses()) == ["abandoned"]
+
+
+def test_reconcile_reservations_rejects_bounds_below_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cli_env(tmp_path, monkeypatch)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["models", "reconcile-reservations", "--older-than", "299"])
+
+    assert exited.value.code == 2
+    assert "must be at least 300" in capsys.readouterr().err
 
 
 async def test_unused_provider_model_listing_is_static(settings: AetherSettings) -> None:

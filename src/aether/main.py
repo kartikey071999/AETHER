@@ -50,6 +50,16 @@ def _positive_seconds(value: str) -> float:
     return seconds
 
 
+def _reservation_age(value: str) -> int:
+    try:
+        seconds = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number of seconds") from None
+    if seconds < 300:
+        raise argparse.ArgumentTypeError("must be at least 300")
+    return seconds
+
+
 def _agent_id(value: str) -> AgentId:
     try:
         return AgentId(value.upper())
@@ -120,6 +130,23 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[agent.value for agent in AgentId],
         default=AgentId.ORCHESTR.value,
         help="route with this agent's model assignment (default: ORCHESTR)",
+    )
+    reconcile = models_commands.add_parser(
+        "reconcile-reservations",
+        help="release budget reservations left unsettled by an interrupted call (audited)",
+    )
+    reconcile.add_argument(
+        "--older-than",
+        type=_reservation_age,
+        default=3600,
+        metavar="SECONDS",
+        help="release only reservations started at least this many seconds ago "
+        "(default: 3600, minimum: 300)",
+    )
+    reconcile.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list the stale reservations without releasing them",
     )
     web = commands.add_parser("web", help="inspect the web research tools")
     web_commands = web.add_subparsers(dest="web_command", required=True)
@@ -423,10 +450,58 @@ async def _models_test(tier: str, agent: str = "ORCHESTR") -> int:
     return 0
 
 
-def _models_command(command: str, tier: str, agent: str = "ORCHESTR") -> int:
+async def _reconcile_reservations(older_than: int, dry_run: bool) -> int:
+    from datetime import UTC, datetime, timedelta
+
+    from aether.models.budgets import (
+        MAX_CALL_TIMEOUT,
+        list_stale_reservations,
+        reconcile_stale_reservations,
+    )
+
+    age = timedelta(seconds=older_than)
+    database = Database.from_settings(load_settings())
+    try:
+        now = datetime.now(UTC)
+        if age < 2 * MAX_CALL_TIMEOUT:
+            print(
+                f"Warning: --older-than {older_than} is under twice the maximum call timeout "
+                f"({int(2 * MAX_CALL_TIMEOUT.total_seconds())}s); a live call may be released.",
+                file=sys.stderr,
+            )
+        if dry_run:
+            stale = await list_stale_reservations(database.sessions, older_than=age, now=now)
+            for row in stale:
+                print(
+                    f"{row.id} {row.provider}/{row.model} agent={row.agent or 'SYSTEM'} "
+                    f"started={row.started_at.isoformat()} "
+                    f"tokens={row.input_tokens + row.output_tokens} cost=${row.cost_usd:.6f}"
+                )
+            print(f"Dry run: {len(stale)} stale reservation(s) would be released; nothing changed.")
+            return 0
+        summary = await reconcile_stale_reservations(database.sessions, older_than=age, now=now)
+    finally:
+        await database.close()
+    print(
+        f"Released {summary.abandoned} stale reservation(s): "
+        f"{summary.input_tokens + summary.output_tokens} tokens, cost ${summary.cost_usd:.6f}"
+    )
+    return 0
+
+
+def _models_command(
+    command: str,
+    tier: str,
+    agent: str = "ORCHESTR",
+    *,
+    older_than: int = 3600,
+    dry_run: bool = False,
+) -> int:
     try:
         if command == "status":
             return asyncio.run(_models_status())
+        if command == "reconcile-reservations":
+            return asyncio.run(_reconcile_reservations(older_than, dry_run))
         return asyncio.run(_models_test(tier, agent))
     except Exception as error:  # noqa: BLE001 - report any failure without a traceback
         print(f"Models {command} failed: {type(error).__name__}", file=sys.stderr)
@@ -706,6 +781,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             arguments.models_command,
             getattr(arguments, "tier", "light"),
             getattr(arguments, "agent", AgentId.ORCHESTR.value),
+            older_than=getattr(arguments, "older_than", 3600),
+            dry_run=getattr(arguments, "dry_run", False),
         )
         if status:
             raise SystemExit(status)
