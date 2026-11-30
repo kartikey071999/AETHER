@@ -368,14 +368,13 @@ class ChatService:
             return None
         payload = latest.payload or {}
         outputs = payload.get("outputs")
-        workspace = workspace_id(
-            outputs.get("workspace") if isinstance(outputs, dict) else None, latest.task_id
-        )
+        # Only the task's own workspace is ever read; a different reported id shows nothing.
+        workspace = workspace_id(outputs.get("workspace") if isinstance(outputs, dict) else None)
         reported = payload.get("artifacts")
-        if workspace is None or not isinstance(reported, list):
+        if workspace != latest.task_id or not isinstance(reported, list):
             return None
         shown = await asyncio.to_thread(
-            read_reported_files, self.workspace_dir, workspace, reported
+            read_reported_files, self.workspace_dir, latest.task_id, reported
         )
         run = await session.scalar(
             select(TestRunRecord)

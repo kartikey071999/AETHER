@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from aether.api.chat import chat_admin, chat_reads
 from aether.api.dashboard import dashboard
@@ -25,6 +26,14 @@ if TYPE_CHECKING:
     from aether.runtime.bootstrap import Runtime
 
 _logger = logging.getLogger("aether.api")
+
+
+def allowed_hosts(settings: AetherSettings) -> list[str]:
+    """Host header values the API answers to; anything else is refused (DNS rebinding)."""
+    configured = settings.api_host.strip().lower()
+    if ":" in configured and not configured.startswith("["):
+        configured = f"[{configured}]"
+    return list(dict.fromkeys(["127.0.0.1", "localhost", configured]))
 
 
 def create_app(
@@ -56,6 +65,7 @@ def create_app(
 
     app = FastAPI(title="AETHER Local API", version="0.1.0", lifespan=lifespan)
     app.state.services = api
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(settings))
     app.include_router(reads)
     app.include_router(admin)
     app.include_router(chat_reads)

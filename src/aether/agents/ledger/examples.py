@@ -339,7 +339,7 @@ def render_checks(plan: CheckPlan, criteria: Sequence[str]) -> str:
             f"def {check.test_name}():\n"
             f"    result = _call({target.module!r}, {target.attributes!r}, "
             f"{check.example.input!r})\n"
-            f"    assert result == {check.example.expected!r}\n"
+            f"    assert type(result) is str and result == {check.example.expected!r}\n"
         )
     return "".join(parts)
 

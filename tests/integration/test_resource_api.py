@@ -68,7 +68,7 @@ async def test_runtime_persists_periodic_samples_and_api_returns_rows(database, 
             assert asyncio.get_running_loop().time() < deadline
             await asyncio.sleep(0.05)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             response = await client.get("/resources")
         assert response.status_code == 200
         page = Page.model_validate(response.json())
@@ -101,7 +101,7 @@ async def test_api_filters_and_rejects_invalid_queries(database, app):
             observed_at=NOW + timedelta(seconds=seconds),
         )
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         response = await client.get(
             "/resources",
             params={
@@ -133,7 +133,7 @@ async def test_api_filters_and_rejects_invalid_queries(database, app):
 
 async def test_empty_resources_returns_empty_items(app):
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         response = await client.get("/resources")
     assert response.status_code == 200
     assert response.json() == {"items": [], "total": 0, "limit": 100, "offset": 0}
@@ -154,7 +154,7 @@ async def test_resource_filters_by_task_and_normalizes_timezones(database, app):
             task_id=task,
         )
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         response = await client.get("/resources", params={"task_id": str(task_id)})
         assert response.status_code == 200 and response.json()["total"] == 2
         rows = response.json()["items"]

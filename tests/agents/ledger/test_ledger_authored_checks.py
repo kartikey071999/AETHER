@@ -137,7 +137,7 @@ def test_rendered_module_embeds_values_as_literals() -> None:
     names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
     assert names == ["_call", "test_ledger_c01_e01"]
     assert "_call('impl', ('f',), 'a\"b')" in source
-    assert "assert result == 'c\\\\\\\\d'" in source
+    assert "assert type(result) is str and result == 'c\\\\\\\\d'" in source
 
 
 # -- verification flow -----------------------------------------------------------------------
