@@ -14,7 +14,8 @@ incomplete.
 
 ## Requirements
 
-- Python 3.12 or newer is declared (`requires-python`); 3.14 is what is developed
+- Python 3.12.4 or newer is declared (`requires-python`; 3.12.0-3.12.3 misclassify some
+  private IP addresses, which the web research address check relies on); 3.14 is what is developed
   and tested (`.python-version`). 3.12 and 3.13 are not tested.
 - [uv](https://docs.astral.sh/uv/)
 - PostgreSQL 15 or newer for persistent operation
