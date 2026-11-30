@@ -88,14 +88,16 @@ _RESOURCES: dict[StepKind, dict[str, int | float | bool | None]] = {
     StepKind.RESEARCH: {"ram_mb": 256, "disk_mb": 50, "cpu_percent": 15.0, "duration_s": 900},
     StepKind.CONSOLIDATION: {"ram_mb": 128, "disk_mb": 10, "cpu_percent": 10.0, "duration_s": 300},
     StepKind.SECURITY_REVIEW: {"ram_mb": 64, "disk_mb": 5, "cpu_percent": 5.0, "duration_s": 300},
+    # Sized for a FORGE step (file writes plus a pytest subprocess), not a heavy build: a 2 GiB
+    # reservation kept ordinary laptops from ever scheduling it.
     StepKind.IMPLEMENTATION: {
-        "ram_mb": 2048,
-        "disk_mb": 2048,
+        "ram_mb": 768,
+        "disk_mb": 512,
         "cpu_percent": 60.0,
         "duration_s": 3600,
         "interruptible": False,
     },
-    StepKind.VERIFICATION: {"ram_mb": 1024, "disk_mb": 256, "cpu_percent": 40.0, "duration_s": 900},
+    StepKind.VERIFICATION: {"ram_mb": 512, "disk_mb": 256, "cpu_percent": 40.0, "duration_s": 900},
 }
 
 _CAPABILITY_WORDS = re.compile(r"\b(capabilit(?:y|ies)|abilit(?:y|ies)|able to|features?)\b")
