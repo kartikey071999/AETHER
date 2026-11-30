@@ -78,6 +78,8 @@ class VerificationSpec:
     workspace: str | None = None
     correlation_id: UUID | None = None
     problem: str | None = None
+    # A FORGE-declared ``module:function`` for LEDGER's example checks (examples.py).
+    entry_point: str | None = None
 
     @property
     def run_id(self) -> UUID:

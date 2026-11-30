@@ -2,8 +2,10 @@
 
 LEDGER never trusts a success claim. A capability moves ``installed -> tested -> verified`` only
 after LEDGER itself ran the acceptance suite (``python -m pytest`` through the allowlisted
-``run_process`` tool) and every acceptance criterion passed with test evidence. Everything here
-is deterministic; LEDGER makes no LLM calls.
+``run_process`` tool) and every acceptance criterion passed with test evidence. Criteria that state
+quoted input/output examples are also checked by a pytest module LEDGER generates itself from the
+criteria (``examples.py``) and runs alongside FORGE's suite. Everything here is deterministic;
+LEDGER makes no LLM calls for verdicts.
 """
 
 import sys
@@ -16,6 +18,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aether.agents.base import AgentContext, BaseAgent, TaskResult, TaskResultStatus
+from aether.agents.ledger.examples import (
+    CheckPlan,
+    apply_checks,
+    checks_path,
+    declared_entry_point,
+    has_examples,
+    is_ledger_case,
+    plan_checks,
+    render_checks,
+)
 from aether.agents.ledger.gating import verification_progress, waiting_verification_tasks
 from aether.agents.ledger.queries import LedgerQueries
 from aether.agents.ledger.records import TestRunStore, existing_id
@@ -94,6 +106,7 @@ from aether.storage.repositories import (
 LEDGER_NAMESPACE = UUID("2a8f6c1e-5b7d-4e0a-9c3f-71d2e8b4a610")
 RUN_PROCESS_TOOL = "run_process"
 READ_FILE_TOOL = "read_file"
+WRITE_FILE_TOOL = "write_file"
 VERIFICATION_ERROR_TYPES = ("verification_failed", "verification_regression")
 OPEN_REQUIREMENT_STATES = (
     RequirementStatus.PROPOSED.value,
@@ -275,6 +288,7 @@ class LedgerAgent(BaseAgent):
             workspace=workspace,
             correlation_id=message.correlation_id,
             problem=problem,
+            entry_point=declared_entry_point(payload.evidence),
         )
 
     async def _spec_from_execution(
@@ -325,6 +339,7 @@ class LedgerAgent(BaseAgent):
             workspace=workspace,
             correlation_id=message.correlation_id,
             problem=problem,
+            entry_point=declared_entry_point(payload.evidence, [outputs]),
         )
 
     async def _capability_for(self, ctx: AgentContext, requirement_id: UUID | None) -> UUID | None:
@@ -356,10 +371,66 @@ class LedgerAgent(BaseAgent):
     # -- verification ------------------------------------------------------------------------
 
     def _tool_args(self, spec: VerificationSpec) -> dict[str, Any]:
-        args: dict[str, Any] = {"argv": pytest_argv(self._python, parse_suite(spec.suite))}
+        tokens = parse_suite(spec.suite)
+        if has_examples(spec.acceptance_criteria):
+            # Depends on the criteria only, so the WARDEN-reviewed argv is stable across resumes.
+            tokens = (*tokens, checks_path(spec.run_id))
+        args: dict[str, Any] = {"argv": pytest_argv(self._python, tokens)}
         if spec.workspace:
             args["cwd"] = spec.workspace
         return args
+
+    def _workspace_path(self, spec: VerificationSpec, name: str) -> str:
+        return f"{spec.workspace}/{name}" if spec.workspace else name
+
+    async def _read_sources(
+        self, spec: VerificationSpec, names: Sequence[str], ctx: AgentContext
+    ) -> dict[str, str]:
+        sources: dict[str, str] = {}
+        for name in names:
+            invocation = await self.invoke_tool(
+                READ_FILE_TOOL,
+                {"path": self._workspace_path(spec, name), "max_bytes": MAX_SOURCE_BYTES},
+                ctx,
+                correlation_id=spec.correlation_id,
+            )
+            content = getattr(getattr(invocation.value, "content", None), "content", None)
+            if invocation.result is None and isinstance(content, str):
+                sources[name] = content
+        return sources
+
+    async def _author_checks(
+        self, spec: VerificationSpec, ctx: AgentContext
+    ) -> tuple[CheckPlan | None, str | None]:
+        """Write LEDGER's own example checks into the workspace; ``(plan, problem)``.
+
+        The callable under test is found by parsing FORGE's suite files, never by importing them.
+        """
+        if not has_examples(spec.acceptance_criteria):
+            return None, None
+        suite_files = executed_test_files(
+            [
+                TestCaseResult(name=token, outcome=ResultOutcome.PASSED)
+                for token in parse_suite(spec.suite)
+                if not is_ledger_case(token)
+            ]
+        )
+        sources = await self._read_sources(spec, suite_files, ctx)
+        plan = plan_checks(spec.run_id, spec.acceptance_criteria, sources, spec.entry_point)
+        invocation = await self.invoke_tool(
+            WRITE_FILE_TOOL,
+            {
+                "path": self._workspace_path(spec, plan.path),
+                "content": render_checks(plan, spec.acceptance_criteria),
+            },
+            ctx,
+            correlation_id=spec.correlation_id,
+        )
+        if invocation.result is not None:
+            result = invocation.result
+            detail = result.error or result.summary
+            return None, f"LEDGER could not write its example checks: {detail}"
+        return plan, None
 
     async def verify(self, spec: VerificationSpec, ctx: AgentContext) -> TestRunRecord:
         """Run (or resume, or replay) the verification described by ``spec``."""
@@ -385,6 +456,9 @@ class LedgerAgent(BaseAgent):
             args = self._tool_args(spec)
         except UnsafeSuite as error:
             return await self._finish_inconclusive(spec, f"unsafe acceptance suite: {error}", ctx)
+        plan, problem = await self._author_checks(spec, ctx)
+        if problem is not None:
+            return await self._finish_inconclusive(spec, problem, ctx)
         invocation = await self.invoke_tool(
             RUN_PROCESS_TOOL, args, ctx, correlation_id=spec.correlation_id
         )
@@ -400,35 +474,32 @@ class LedgerAgent(BaseAgent):
                 return run
             reason = f"verification run {result.status.value}: {result.error or result.summary}"
             return await self._finish_inconclusive(spec, reason, ctx)
-        return await self._evaluate_process(spec, invocation.value, ctx)
+        return await self._evaluate_process(spec, invocation.value, ctx, plan)
 
     async def _test_bodies(
         self, spec: VerificationSpec, cases: Sequence[Any], ctx: AgentContext
     ) -> dict[str, TestBody]:
         """Read the executed tests' own files so criteria can be matched to the test code."""
-        sources: dict[str, str] = {}
-        for name in executed_test_files(cases):
-            path = f"{spec.workspace}/{name}" if spec.workspace else name
-            invocation = await self.invoke_tool(
-                READ_FILE_TOOL,
-                {"path": path, "max_bytes": MAX_SOURCE_BYTES},
-                ctx,
-                correlation_id=spec.correlation_id,
-            )
-            content = getattr(getattr(invocation.value, "content", None), "content", None)
-            if invocation.result is None and isinstance(content, str):
-                sources[name] = content
+        sources = await self._read_sources(spec, executed_test_files(cases), ctx)
         return executed_test_bodies(sources, cases)
 
     async def _evaluate_process(
-        self, spec: VerificationSpec, process: Any, ctx: AgentContext
+        self,
+        spec: VerificationSpec,
+        process: Any,
+        ctx: AgentContext,
+        plan: CheckPlan | None = None,
     ) -> TestRunRecord:
         output = process.stdout.content
         parsed = parse_pytest_output(output)
-        bodies = await self._test_bodies(spec, parsed.cases, ctx)
+        # FORGE's criteria evidence comes from FORGE's tests only; LEDGER's checks fold in below.
+        forge_cases = [case for case in parsed.cases if not is_ledger_case(case.name)]
+        bodies = await self._test_bodies(spec, forge_cases, ctx)
         criteria = evaluate_criteria(
-            spec.acceptance_criteria, parsed.cases, spec.criterion_tests, bodies
+            spec.acceptance_criteria, forge_cases, spec.criterion_tests, bodies
         )
+        if plan is not None:
+            criteria = apply_checks(criteria, plan, parsed.cases)
         verdict = decide_verdict(
             parsed, criteria, exit_code=process.exit_code, timed_out=process.timed_out
         )
@@ -441,6 +512,8 @@ class LedgerAgent(BaseAgent):
             f"stdout_sha256:{process.stdout.content_hash}",
         ]
         evidence += [f"verified_execution_run:{run_id}" for run_id in spec.execution_run_ids]
+        if plan is not None:
+            evidence.append(f"ledger_example_checks:{plan.path}:{len(plan.checks)}")
         linked_run = spec.execution_run_id or process.run_id
         return await self._finish(
             spec,
