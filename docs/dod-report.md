@@ -19,6 +19,14 @@ the incomplete features are listed at the end.
 Status key: **Met** = verified by a run or test cited here. **Partly** = part is verified and
 the gap is named (none at present). **Not met** = not shown to work.
 
+> **Update, 2026-12-01.** This report's evidence is from the 2026-11-30 run and has not been
+> re-run. Since then these changes merged to `develop`: Resume and Cancel in the Build chat (#56),
+> resumed requests re-alert (#58), message contracts enforced by the engine (#60), CI on GitHub
+> (#61, Ubuntu and Windows, Python 3.12–3.14), `aether models reconcile-reservations` (#62),
+> LEDGER's own example checks in an isolated run (#64), the Build chat showing FORGE's code and
+> LEDGER's verdict (#65) and the user-criteria fallback when research adopts nothing (#66). The
+> gaps and incomplete features below reflect that. Test totals are still the 2026-11-30 figures.
+
 ## Summary
 
 | # | Item | Status |
@@ -204,8 +212,10 @@ corrected in this change.
   ("all tasks completed and all criteria verified"). MUSE then delivered the outbox message.
 - Coordinator evidence (not the author's run): on live PostgreSQL, LEDGER verified chat objective
   `f7cd921d` with 4 passed tests, each criterion mapped to its test by reading the test code.
-- **Gap:** LEDGER-authored tests are not implemented (follow-up T-072). LEDGER verifies the
-  tests FORGE wrote.
+- **Gap:** LEDGER writes its own checks only for criteria with quoted input/output examples
+  (#64; see [ledger-authored-tests.md](ledger-authored-tests.md)). Other criteria are proven by
+  FORGE's tests alone, so LEDGER still verifies largely the tests FORGE wrote. Those checks were
+  added after this run and are not in its evidence.
 
 ### 11. MUSE can prepare user-facing communication from an ORCHESTR request — Met
 
@@ -267,9 +277,13 @@ is green on this host. The 13 skips (7 PostgreSQL, 6 live-provider) were not run
   capability flow for one harmless capability, the Build chat and the Setup page.
 - FORGE has a deterministic template only for `text_statistics`. Any other build needs a
   validated model plan; if the draft fails, the task blocks and escalates.
-- LEDGER-authored tests are not implemented (T-072).
-- If research adopts no approach, the objective can end blocked after the requirement wait. The
-  Build chat has no Resume or Cancel button for a blocked objective yet (follow-up T-077).
+- LEDGER writes its own checks only for criteria with quoted examples (see item 10). Criteria
+  without them are proven by FORGE's tests alone.
+- If research adopts no approach, the objective can end blocked after the requirement wait,
+  unless the request has completion criteria: then SCOUT raises a `User-specified` requirement
+  from them. The Build chat has Resume and Cancel for a blocked or paused request (#56).
+- Open: WARDEN's approval of LEDGER's second run has not been observed live, and MUSE's answer
+  does not yet name a user-specified requirement.
 - Model quality, cost and limits depend on the configured providers; the 6 live-provider tests
   were not run. Provider keys saved on the Setup page are DPAPI-encrypted per value
   (current-user scope, app-specific entropy) with a user-only DACL on Windows; on other platforms
@@ -283,7 +297,8 @@ is green on this host. The 13 skips (7 PostgreSQL, 6 live-provider) were not run
 - A rework task after a failed verification is still estimated at 2048 MB of RAM, so on a
   low-memory host that task can wait while the rest of the demo runs.
 - At-least-once message delivery means handlers must stay idempotent; this is tested, not proven.
-- Only Python 3.14 is tested. The declared minimum (3.12) is unverified.
+- Only Python 3.14 was run for this report. CI (#61) runs 3.12, 3.13 and 3.14 on Ubuntu and
+  Windows, but that matrix is not part of this report's evidence.
 
 ## Reproduce
 
@@ -296,3 +311,6 @@ uv run aether check-config
 uv run aether db upgrade          # needs a reachable database
 uv run aether demo capability     # laptop-sized estimates since #52
 ```
+
+CI (`.github/workflows/ci.yml`, since #61) runs the lint, format and test steps on push and
+pull request to `develop`.
