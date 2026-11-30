@@ -103,7 +103,7 @@ def _locate(base: Path, name: str) -> Path:
         current = base
         for part in lexical.relative_to(base).parts:
             current = current / part
-            if current.is_symlink():
+            if current.is_symlink() or _is_reparse_point(current):
                 raise Refused(_OUTSIDE)
         if not current.exists():
             continue
@@ -131,6 +131,8 @@ def _load(base: Path, path: Path, entry: dict[str, Any]) -> None:
     before = os.lstat(path)
     if not stat.S_ISREG(before.st_mode):
         raise Refused(_LINKED if stat.S_ISLNK(before.st_mode) else _NOT_FILE)
+    if getattr(before, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        raise Refused(_LINKED)
     fd = _open_windows(base, path) if os.name == "nt" else _open_posix(base, path)
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
@@ -193,13 +195,23 @@ def _open_windows(base: Path, path: Path) -> int:
 
 
 def _refuse_reparse_points(base: Path, path: Path) -> None:
-    """Refuse when the workspace or any component below it is a symlink or junction."""
+    """Refuse when the workspace or any directory below it is a symlink or junction.
+
+    The file itself was already checked with ``lstat`` and is compared with the opened handle.
+    """
     current = base
-    for part in ("", *path.relative_to(base).parts):
+    for part in ("", *path.relative_to(base).parts[:-1]):
         current = current / part if part else current
-        attributes = getattr(os.lstat(current), "st_file_attributes", 0)
-        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if _is_reparse_point(current):
             raise Refused(_LINKED)
+
+
+def _is_reparse_point(path: Path) -> bool:
+    try:
+        attributes = getattr(os.stat(path, follow_symlinks=False), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return False
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
 def _check_windows(base: Path, path: Path, fd: int) -> None:
