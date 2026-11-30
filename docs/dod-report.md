@@ -271,8 +271,11 @@ is green on this host. The 13 skips (7 PostgreSQL, 6 live-provider) were not run
 - If research adopts no approach, the objective can end blocked after the requirement wait. The
   Build chat has no Resume or Cancel button for a blocked objective yet (follow-up T-077).
 - Model quality, cost and limits depend on the configured providers; the 6 live-provider tests
-  were not run. Provider keys saved on the Setup page are stored as plaintext JSON in the data
-  directory (not encrypted).
+  were not run. Provider keys saved on the Setup page are DPAPI-encrypted per value
+  (current-user scope, app-specific entropy) with a user-only DACL on Windows; on other platforms
+  they are stored unencrypted (marked `"encryption": "none"`) in a 0600 file. Legacy plaintext
+  files are migrated on first load; undecryptable values are treated as not configured until
+  re-entered.
 - The Build page and API token are for a single local user on loopback.
 
 **Risks**

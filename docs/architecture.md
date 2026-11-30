@@ -230,7 +230,12 @@ that forbids inline scripts. Pages: overview, objectives, tasks, security, resou
 events, the Build chat and Setup. The Setup page (`/dashboard/setup`, backed by the admin-only
 [`api/setup.py`](../src/aether/api/setup.py) routes under `/setup`) lets the operator enter
 model-provider credentials in the browser. They are saved to `credentials.json` in the data
-directory, override `.env`, and `aether serve` swaps its model clients without a restart; see
+directory by [`settings_store`](../src/aether/settings_store/__init__.py): on Windows each value is
+DPAPI-encrypted (current-user scope, app-specific entropy) and the file has a user-only DACL; on
+other platforms values are unencrypted, marked `"encryption": "none"`, in a 0600 file. Legacy
+plaintext files are migrated on first load, and undecryptable values are treated as not
+configured until re-entered. Saved values override `.env`, and `aether serve` swaps its model
+clients without a restart; see
 [first-run.md](first-run.md). See [dashboard.md](dashboard.md) and [chat-demo.md](chat-demo.md).
 
 `aether serve` runs the agents and the dashboard in one process; `aether api serve` runs the API
