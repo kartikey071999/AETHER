@@ -19,9 +19,14 @@ from aether.storage.models import TaskStatus
 CRITERION = "PDF text is extracted correctly"
 
 
-async def complete_all(harness: Harness, objective_id: UUID) -> None:
+async def complete_all(
+    harness: Harness, objective_id: UUID, *, requirement_title: str = "PDF parsing"
+) -> None:
     """Drive every task to COMPLETED the way the worker pool would, releasing dependents."""
-    await harness.approve_requirement(objective_id)
+    requirement_id = await harness.propose_requirement(
+        objective_id, approved=True, title=requirement_title
+    )
+    await harness.evaluate_requirement(objective_id, requirement_id, title=requirement_title)
     for _ in range(12):
         ready = [
             task
@@ -84,6 +89,34 @@ async def test_final_update_separates_verified_from_uncertain(harness: Harness) 
     # Spec section 10: MUSE must not present untested behaviour as verified.
     assert payload["uncertain"]
     assert CRITERION not in payload["uncertain"]
+
+
+async def final_results(harness: Harness) -> list[dict]:
+    [final] = harness.bus.of_type(MessageType.COMMUNICATION_REQUEST, target=AgentId.MUSE)
+    payload = final.payload if isinstance(final.payload, dict) else final.payload.model_dump()
+    return payload["results"]
+
+
+async def test_final_update_names_a_user_specified_requirement(harness: Harness) -> None:
+    objective_id = await harness.objective()
+    title = "User-specified: PDF text is extracted correctly"
+    await complete_all(harness, objective_id, requirement_title=title)
+    await harness.send(AgentId.LEDGER, report(), objective_id=objective_id)
+
+    results = await final_results(harness)
+    assert {"Built from your own criteria": title} in results
+
+
+async def test_final_update_names_other_requirements_without_the_user_label(
+    harness: Harness,
+) -> None:
+    objective_id = await harness.objective()
+    await complete_all(harness, objective_id)
+    await harness.send(AgentId.LEDGER, report(), objective_id=objective_id)
+
+    results = await final_results(harness)
+    assert {"requirement": "PDF parsing"} in results
+    assert not any("Built from your own criteria" in result for result in results)
 
 
 async def test_completion_is_published_once_even_when_redelivered(harness: Harness) -> None:
